@@ -7,6 +7,17 @@ import { createClient } from "@/lib/supabase/client";
 import ProfileMenu from "@/components/ProfileMenu";
 import TwinkleStars from "@/components/TwinkleStars";
 import StudyOath from "@/components/StudyOath";
+import { batchById, boardsFor, readSavedBatch } from "@/lib/batches";
+
+function BatchChip() {
+  const [label, setLabel] = useState("Vidya Ekadosh");
+  useEffect(() => {
+    const saved = readSavedBatch();
+    const b = batchById(saved?.batch);
+    if (b && saved) setLabel(`${b.name} · ${boardsFor(b.classLevel).find(x => x.id === saved.board)?.name ?? ""}`);
+  }, []);
+  return <Link href="/" className="ds-batch" title="Change batch">✦ {label}</Link>;
+}
 
 type StudyItem = { id: string; title: string; body: string; kind: "goal" | "note"; created_at: string };
 
@@ -126,6 +137,7 @@ export default function Dashboard() {
       <div className="ds-main">
         <header className="ds-top">
           <label className="ds-search"><Search size={16} /><input value={q} onChange={e => setQ(e.target.value)} placeholder={t.search} aria-label={t.search} /></label>
+          <BatchChip />
           <ProfileMenu className="ds-pm" />
         </header>
 
@@ -208,6 +220,9 @@ const css = `
 .ds-tag{padding:14px;border-radius:16px;background:#111b24;border:1px solid rgba(255,255,255,.08);font-size:12px;color:rgba(232,241,245,.65);display:flex;flex-direction:column;gap:6px}
 .ds-tag b{font-size:15px;color:#fff}
 .ds-main{flex:1;min-width:0;position:relative;z-index:1}
+.ds-batch{flex-shrink:0;font-size:13px;padding:7px 14px;border-radius:999px;color:#ffe2a3;text-decoration:none;border:1px solid rgba(242,196,109,.4);background:linear-gradient(90deg,rgba(242,196,109,.12),rgba(139,123,255,.12));white-space:nowrap}
+.ds-batch:hover{border-color:#f2c46d}
+@media(max-width:560px){.ds-batch{display:none}}
 .ds-top{display:flex;align-items:center;gap:14px;padding:12px 28px;border-bottom:1px solid rgba(255,255,255,.06)}
 .ds-search{flex:1;max-width:420px;display:flex;align-items:center;gap:10px;padding:10px 16px;border-radius:999px;background:#0f1922;border:1px solid rgba(255,255,255,.1);color:rgba(232,241,245,.6)}
 .ds-search input{flex:1;background:none;border:0;outline:0;color:#e8f1f5;font-size:14px;font-family:inherit;min-width:0}

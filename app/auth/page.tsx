@@ -6,6 +6,15 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import CosmicBackdrop from "@/components/CosmicBackdrop";
 
+// Where to go after sign-in: back to the batch the student picked, else the dashboard.
+function nextPath(): string {
+  try {
+    const n = new URLSearchParams(window.location.search).get("next");
+    if (n && n.startsWith("/") && !n.startsWith("//")) return n;
+  } catch { /* ignore */ }
+  return "/dashboard";
+}
+
 export default function AuthPage() {
   const router = useRouter();
   const [isSignUp, setIsSignUp] = useState(false);
@@ -67,8 +76,7 @@ export default function AuthPage() {
         });
         if (error) throw error;
         if (data.session) {
-          try { sessionStorage.removeItem("studastra-oath-done"); } catch {}
-          router.push("/dashboard");
+          router.push(nextPath());
           router.refresh();
           return;
         }
@@ -81,8 +89,7 @@ export default function AuthPage() {
           password,
         });
         if (error) throw error;
-        try { sessionStorage.removeItem("studastra-oath-done"); } catch {}
-        router.push("/dashboard");
+        router.push(nextPath());
         router.refresh();
         return;
       }
