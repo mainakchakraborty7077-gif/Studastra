@@ -21,7 +21,7 @@ export default function Home() {
 
   return (
     <main className="bx-root">
-      <style>{batchCss}</style>
+      <style>{batchCss + lpCss}</style>
       <StudyOath />
       <GalaxySwirl colors={SWIRL} />
       <div className="bx-in">
@@ -33,6 +33,13 @@ export default function Home() {
         <div className="bx-hero">
           <p className="bx-eyebrow bx-fade">Your cosmic study companion</p>
           <ParticleText text="StudAstra" palette={TITLE_COLORS} mode="galaxy" height={170} />
+          <div className="lp-cta bx-fade bx-d1">
+            <img src="/astra/talk.webp" alt="Astra, your study buddy" />
+            <div>
+              <p>Free tests, lessons and <b>Astra</b>, your AI tutor who explains every doubt.</p>
+              <Link href={signedIn ? "/dashboard" : "/auth"} className="lp-start">{signedIn ? "Continue studying" : "Start free"} →</Link>
+            </div>
+          </div>
           <p className="bx-sub bx-fade bx-d1">Choose your batch to begin</p>
         </div>
 
@@ -52,3 +59,14 @@ export default function Home() {
     </main>
   );
 }
+
+const lpCss = `
+.lp-cta{display:flex;align-items:center;justify-content:center;gap:18px;margin:6px auto 22px;max-width:620px;padding:14px 22px 14px 14px;border-radius:24px;background:linear-gradient(120deg,rgba(124,92,255,.18),rgba(242,196,109,.08));border:1px solid rgba(164,139,255,.3);backdrop-filter:blur(8px)}
+.lp-cta img{width:92px;height:92px;object-fit:contain;flex:none;filter:drop-shadow(0 8px 18px rgba(124,92,255,.5));animation:lpFloat 4s ease-in-out infinite}
+.lp-cta p{margin:0 0 10px;font-size:16px;line-height:1.5;color:rgba(255,255,255,.85);text-align:left}
+.lp-cta b{color:#f2c46d}
+.lp-start{display:inline-flex;align-items:center;gap:6px;padding:11px 22px;border-radius:14px;background:linear-gradient(135deg,#f7d58c,#f2c46d);color:#2a1d03;font-weight:700;text-decoration:none;box-shadow:0 10px 28px -10px rgba(242,196,109,.7);transition:transform .2s}
+.lp-start:hover{transform:translateY(-2px)}
+@keyframes lpFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@media(max-width:560px){.lp-cta{flex-direction:column;text-align:center;padding:16px}.lp-cta p{text-align:center}}
+`;
