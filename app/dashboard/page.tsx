@@ -66,9 +66,9 @@ export default function Dashboard() {
       const { data: p } = await s.from("profiles").select("full_name").eq("id", user.id).maybeSingle();
       const full = p?.full_name || (user.user_metadata?.display_name as string) || "";
       setName(full.trim().split(" ")[0] || "");
-      const { data, error } = await s.from("study_items").select("id,title,body,kind,created_at").order("created_at", { ascending: false });
-      if (error) throw error;
-      setItems((data || []) as StudyItem[]);
+      const { data, error } = await s.from("study_items").select("*").order("created_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      setItems(((data || []) as Partial<StudyItem>[]).map(r => ({ id: String(r.id), title: r.title || "", body: r.body || "", kind: r.kind === "note" ? "note" : "goal", created_at: r.created_at || new Date().toISOString() })));
       setMessage("");
     } catch (e) { setMessage(e instanceof Error ? e.message : "Unable to load study data."); }
   }
@@ -80,9 +80,12 @@ export default function Dashboard() {
       const s = createClient();
       const { data: { user } } = await s.auth.getUser();
       if (!user) { router.replace("/auth"); return; }
-      const { data, error } = await s.from("study_items").insert({ user_id: user.id, title: title.trim(), body: body.trim(), kind }).select("id,title,body,kind,created_at").single();
-      if (error) throw error;
-      setItems(old => [data as StudyItem, ...old]); setTitle(""); setBody(""); setMessage("Saved to your account.");
+      // Older databases have no "body" column: save without it rather than failing.
+      let res = await s.from("study_items").insert({ user_id: user.id, title: title.trim(), body: body.trim(), kind }).select("*").single();
+      if (res.error && /body/.test(res.error.message)) res = await s.from("study_items").insert({ user_id: user.id, title: (body.trim() ? `${title.trim()} — ${body.trim()}` : title.trim()).slice(0, 500), kind }).select("*").single();
+      if (res.error) throw new Error(res.error.message);
+      const r = res.data as Partial<StudyItem>;
+      setItems(old => [{ id: String(r.id), title: r.title || "", body: r.body || "", kind: r.kind === "note" ? "note" : "goal", created_at: r.created_at || new Date().toISOString() }, ...old]); setTitle(""); setBody(""); setMessage("Saved to your account.");
     } catch (e) { setMessage(e instanceof Error ? e.message : "Could not save this item."); } finally { setBusy(false); }
   }
   async function remove(id: string) {
