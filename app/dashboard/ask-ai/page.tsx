@@ -1,16 +1,22 @@
 "use client";
 
-import { ChangeEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ImagePlus, Send, Sparkles, Trash2, X } from "lucide-react";
+import { Download, FolderOpen, ImagePlus, Save, Send, Sparkles, Trash2, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import TwinkleStars from "@/components/TwinkleStars";
+import AstraMarkdown from "@/components/AstraMarkdown";
+import AstraVideo from "@/components/AstraVideo";
 
 type Msg = { role: "user" | "assistant"; text: string; image?: string; error?: boolean };
 type Status = "loading" | "ready" | "soon";
 
 const HISTORY_TURNS = 6;
+const SAVED_KEY = "studastra-astra-saved";
+type SavedChat = { id: string; title: string; at: string; messages: { role: "user" | "assistant"; text: string }[] };
+function readSaved(): SavedChat[] { try { const v = JSON.parse(localStorage.getItem(SAVED_KEY) || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } }
+function writeSaved(v: SavedChat[]) { try { localStorage.setItem(SAVED_KEY, JSON.stringify(v.slice(0, 50))); } catch { /* storage full */ } }
 const STORE_KEY = "studastra-ask-ai-chat";
 const LANGS = [
   { id: "auto", label: "Auto" },
@@ -24,59 +30,6 @@ const EXAMPLES = [
   "Integration by parts kab use karte hain? Ek example do.",
   "Explain the light reaction of photosynthesis in simple steps.",
 ];
-
-/* ---------- tiny safe Markdown renderer (no HTML injection) ---------- */
-function inline(text: string, key: string): ReactNode[] {
-  const out: ReactNode[] = [];
-  const re = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)/g;
-  let last = 0; let m: RegExpExecArray | null; let i = 0;
-  while ((m = re.exec(text))) {
-    if (m.index > last) out.push(text.slice(last, m.index));
-    const t = m[0];
-    if (t.startsWith("**")) out.push(<strong key={`${key}-${i++}`}>{t.slice(2, -2)}</strong>);
-    else if (t.startsWith("`")) out.push(<code key={`${key}-${i++}`}>{t.slice(1, -1)}</code>);
-    else out.push(<em key={`${key}-${i++}`}>{t.slice(1, -1)}</em>);
-    last = m.index + t.length;
-  }
-  if (last < text.length) out.push(text.slice(last));
-  return out;
-}
-
-function Markdown({ text }: { text: string }) {
-  const lines = text.replace(/\r/g, "").split("\n");
-  const blocks: ReactNode[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
-  let code: string[] | null = null;
-  let para: string[] = [];
-  const flushPara = () => { if (para.length) { blocks.push(<p key={blocks.length}>{inline(para.join(" "), `p${blocks.length}`)}</p>); para = []; } };
-  const flushList = () => {
-    if (!list) return;
-    const items = list.items.map((it, n) => <li key={n}>{inline(it, `l${blocks.length}-${n}`)}</li>);
-    blocks.push(list.ordered ? <ol key={blocks.length}>{items}</ol> : <ul key={blocks.length}>{items}</ul>);
-    list = null;
-  };
-  for (const raw of lines) {
-    if (code) {
-      if (raw.trim().startsWith("```")) { blocks.push(<pre key={blocks.length}>{code.join("\n")}</pre>); code = null; }
-      else code.push(raw);
-      continue;
-    }
-    const line = raw.trimEnd();
-    if (line.trim().startsWith("```")) { flushPara(); flushList(); code = []; continue; }
-    const h = /^(#{1,4})\s+(.*)$/.exec(line);
-    const ol = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
-    const ul = /^\s*[-*•]\s+(.*)$/.exec(line);
-    if (h) { flushPara(); flushList(); blocks.push(<h4 key={blocks.length}>{inline(h[2], `h${blocks.length}`)}</h4>); }
-    else if (ol) { flushPara(); if (!list || !list.ordered) { flushList(); list = { ordered: true, items: [] }; } list.items.push(ol[2]); }
-    else if (ul) { flushPara(); if (!list || list.ordered) { flushList(); list = { ordered: false, items: [] }; } list.items.push(ul[1]); }
-    else if (!line.trim()) { flushPara(); flushList(); }
-    else if (/^-{3,}$/.test(line.trim())) { flushPara(); flushList(); blocks.push(<hr key={blocks.length} />); }
-    else { flushList(); para.push(line.trim()); }
-  }
-  if (code) blocks.push(<pre key={blocks.length}>{(code as string[]).join("\n")}</pre>);
-  flushPara(); flushList();
-  return <div className="ai-md">{blocks}</div>;
-}
 
 /* ---------- shrink a photo in the browser before sending ---------- */
 async function shrinkImage(file: File): Promise<{ mimeType: string; data: string; preview: string }> {
@@ -109,7 +62,11 @@ export default function AskAIPage() {
   const [limit, setLimit] = useState(20);
   const [photo, setPhoto] = useState<{ mimeType: string; data: string; preview: string } | null>(null);
   const [note, setNote] = useState("");
+  const [saved, setSaved] = useState<SavedChat[]>([]);
+  const [showSaved, setShowSaved] = useState(false);
+  const [video, setVideo] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { setSaved(readSaved()); }, []);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -176,20 +133,36 @@ export default function AskAIPage() {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(); }
   }
   function clearChat() { setMessages([]); try { sessionStorage.removeItem(STORE_KEY); } catch { /* ignore */ } }
+  function saveChat() {
+    const msgs = messages.filter(m => !m.error).map(m => ({ role: m.role, text: m.text }));
+    if (!msgs.length) return;
+    const first = msgs.find(m => m.role === "user")?.text || "Chat with Astra";
+    const chat: SavedChat = { id: String(Date.now()), title: first.slice(0, 60), at: new Date().toLocaleString("en-IN"), messages: msgs };
+    const next = [chat, ...readSaved()];
+    writeSaved(next); setSaved(next); setNote("Chat saved! Open it any time from Saved chats.");
+  }
+  function openSaved(c: SavedChat) { setMessages(c.messages); setShowSaved(false); setNote(""); }
+  function deleteSaved(id: string) { const next = readSaved().filter(c => c.id !== id); writeSaved(next); setSaved(next); }
+  function downloadChat() {
+    const txt = messages.filter(m => !m.error).map(m => (m.role === "user" ? "You: " : "Astra: ") + m.text).join("\n\n");
+    const url = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
+    const a = document.createElement("a"); a.href = url; a.download = "astra-chat.txt"; a.click(); URL.revokeObjectURL(url);
+  }
 
   const left = Math.max(0, limit - used);
 
   return (
     <div className="ai-shell">
       <style>{css}</style>
+      {video && <AstraVideo text={video} onClose={() => setVideo(null)} />}
       <TwinkleStars />
       <div className="ai-wrap">
         <Link href="/dashboard" className="ai-back">← Back to dashboard</Link>
         <div className="ai-head">
-          <span className="ai-mark"><Sparkles size={20} /></span>
+          <img className="ai-astra" src={busy ? "/astra/think.webp" : messages.length && messages[messages.length - 1].role === "assistant" ? "/astra/talk.webp" : "/astra/idle.webp"} alt="Astra" />
           <div>
-            <h1 className="ai-title">Ask AI</h1>
-            <p className="ai-sub">Your free doubt solver for Physics, Chemistry, Maths and Biology. Ask in English, বাংলা or हिन्दी.</p>
+            <h1 className="ai-title">Ask Astra</h1>
+            <p className="ai-sub">Your friendly tutor for Physics, Chemistry, Maths, Biology and puzzles. Ask in English, বাংলা, हिन्दी or Banglish.</p>
           </div>
         </div>
 
@@ -198,7 +171,7 @@ export default function AskAIPage() {
         {status === "soon" && (
           <section className="ai-card ai-center ai-soon">
             <span className="ai-mark big"><Sparkles size={28} /></span>
-            <h2>Ask AI is coming soon</h2>
+            <h2>Ask Astra is coming soon</h2>
             <p className="ai-k">We're switching on the StudAstra doubt solver. Soon you'll be able to ask any study doubt and get step-by-step answers in English, Bangla or Hindi.</p>
             <Link href="/dashboard" className="ai-go">Back to dashboard</Link>
           </section>
@@ -211,8 +184,21 @@ export default function AskAIPage() {
                 {LANGS.map(l => <button key={l.id} type="button" className={lang === l.id ? "on" : ""} onClick={() => setLang(l.id)}>{l.label}</button>)}
               </div>
               <span className="ai-count" title="Questions left today">{left} / {limit} left today</span>
+              {messages.length > 0 && <button type="button" className="ai-ghost" onClick={saveChat}><Save size={14} /> Save chat</button>}
+              {messages.length > 0 && <button type="button" className="ai-ghost" onClick={downloadChat}><Download size={14} /> Download</button>}
+              <button type="button" className="ai-ghost" onClick={() => setShowSaved(v => !v)}><FolderOpen size={14} /> Saved chats ({saved.length})</button>
               {messages.length > 0 && <button type="button" className="ai-ghost" onClick={clearChat}><Trash2 size={14} /> New chat</button>}
             </div>
+            {showSaved && (
+              <section className="ai-card ai-saved">
+                {saved.length === 0 ? <p className="ai-k">No saved chats yet. Tap Save chat after a conversation.</p> : saved.map(c => (
+                  <div key={c.id} className="ai-saved-row">
+                    <button type="button" onClick={() => openSaved(c)}><b>{c.title}</b><span>{c.at} · {c.messages.length} messages</span></button>
+                    <button type="button" className="ai-ghost" aria-label="Delete saved chat" onClick={() => deleteSaved(c.id)}><Trash2 size={14} /></button>
+                  </div>
+                ))}
+              </section>
+            )}
 
             <section className="ai-card ai-chat" aria-live="polite">
               {messages.length === 0 && (
@@ -226,9 +212,12 @@ export default function AskAIPage() {
               {messages.map((m, n) => (
                 <div key={n} className={`ai-msg ${m.role} ${m.error ? "err" : ""}`}>
                   {m.image && <img src={m.image} alt="Question photo" className="ai-photo" />}
-                  {m.role === "assistant" && !m.error ? <Markdown text={m.text} /> : <p>{m.text}</p>}
+                  {m.role === "assistant" && !m.error ? <><AstraMarkdown text={m.text} /><button type="button" className="ai-vid" onClick={() => setVideo(m.text)}>▶ Watch as video</button></> : <p>{m.text}</p>}
                 </div>
               ))}
+              {!busy && messages.length > 0 && messages[messages.length - 1].role === "assistant" && /Tap Continue/.test(messages[messages.length - 1].text) && (
+                <button type="button" className="ai-ghost" style={{ alignSelf: "flex-start" }} onClick={() => void ask("Continue")}>Continue ➜</button>
+              )}
               {busy && <div className="ai-msg assistant"><span className="ai-typing"><i /><i /><i /></span></div>}
               <div ref={endRef} />
             </section>
@@ -249,7 +238,7 @@ export default function AskAIPage() {
                   placeholder={left === 0 ? "Daily limit reached. Come back tomorrow!" : "Ask any doubt… (Enter to send, Shift+Enter for a new line)"} disabled={left === 0} aria-label="Your question" />
                 <button className="ai-send" disabled={busy || left === 0 || (!input.trim() && !photo)} aria-label="Send"><Send size={18} /></button>
               </div>
-              <p className="ai-fine">AI can make mistakes. Double-check important answers with your teacher or textbook.</p>
+              <p className="ai-fine">Astra can make mistakes. Double-check important answers with your teacher or textbook.</p>
             </form>
           </>
         )}
@@ -265,6 +254,15 @@ const css = `
 .ai-head{display:flex;align-items:center;gap:14px;margin-top:4px}
 .ai-mark{flex-shrink:0;width:44px;height:44px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#123846,#0a1a24);border:1px solid rgba(34,211,238,.4);color:#22d3ee;box-shadow:0 0 30px rgba(34,211,238,.15)}
 .ai-mark.big{width:64px;height:64px}
+.ai-astra{width:74px;height:74px;object-fit:contain;flex-shrink:0;filter:drop-shadow(0 6px 16px rgba(124,92,255,.45));animation:aiFloat 3.5s ease-in-out infinite}
+@keyframes aiFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+.ai-saved{display:flex;flex-direction:column;gap:8px;max-height:280px;overflow:auto}
+.ai-saved-row{display:flex;gap:8px;align-items:center}
+.ai-saved-row>button:first-child{flex:1;text-align:left;display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:#0f1922;color:#e8f1f5;cursor:pointer;font-family:inherit}
+.ai-saved-row span{font-size:12px;opacity:.6}
+.am-math{overflow-x:auto;padding:6px 0}
+.ai-vid{margin-top:10px;border:1px solid rgba(242,196,109,.45);background:rgba(242,196,109,.1);color:#ffe2a3;border-radius:999px;padding:6px 14px;font-size:13px;cursor:pointer;font-family:inherit}
+.ai-vid:hover{background:rgba(242,196,109,.2)}
 .ai-title{margin:0;font-size:30px}
 .ai-sub{margin:2px 0 0;color:rgba(232,241,245,.65);font-size:15px;line-height:1.5}
 .ai-card{box-sizing:border-box;padding:20px;border-radius:20px;background:rgba(18,28,37,.85);border:1px solid rgba(255,255,255,.08)}

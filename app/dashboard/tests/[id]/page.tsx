@@ -29,6 +29,7 @@ export default function TakeTestPage() {
   const [storageKey, setStorageKey] = useState("");
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const [attemptId, setAttemptId] = useState<string | null>(null);
   const [message, setMessage] = useState("Loading exam…");
   const [busy, setBusy] = useState(false);
   const [showSubmit, setShowSubmit] = useState(false);
@@ -101,6 +102,7 @@ export default function TakeTestPage() {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("studastra-exam:") && key.endsWith(`:${testId}`)) sessionStorage.removeItem(key);
       const answeredNow = questions.filter(hasAnswer).length;
       setResult({ score: score.score, total: score.total, attempted: typeof score.attempted === "number" ? score.attempted : answeredNow, timeTaken });
+      if (typeof score.attempt_id === "string") setAttemptId(score.attempt_id);
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not submit this exam.");
@@ -197,6 +199,7 @@ export default function TakeTestPage() {
     <TwinkleStars />
     <header className="exam-topbar"><Link className="brand" href="/dashboard"><img className="logo logo-img" src="/logo.png" alt="StudAstra" /> StudAstra <span className="exam-label">JEE CBT PRACTICE</span></Link><div className="exam-title">{test?.title || "Practice exam"}</div><div className={`exam-clock ${secondsLeft !== null && secondsLeft < 300 ? "exam-clock-low" : ""}`} aria-live="polite"><Clock3 size={17}/><span>Time Left&nbsp; {clock}</span></div><div className="exam-toplinks"><span><BookOpen size={14}/> Question Paper</span><span><Info size={14}/> Instructions</span></div></header>
     {result ? <section className="exam-result"><span className="pill">EXAM COMPLETE</span><h1>Your score: {result.score} / {result.total}</h1>
+      {attemptId && <p><Link href={`/dashboard/tests/result/${attemptId}`} style={{ color: "#f2c46d", fontWeight: 700 }}>📄 Open your result sheet</Link></p>}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(110px,1fr))", gap: 10, margin: "18px 0", textAlign: "center" }}>
         <div><b style={{ fontSize: 22, color: "#249a72" }}>{result.score}</b><br/><span className="muted">Correct</span></div>
         <div><b style={{ fontSize: 22, color: "#c0392b" }}>{Math.max(0, result.attempted - result.score)}</b><br/><span className="muted">Wrong</span></div>

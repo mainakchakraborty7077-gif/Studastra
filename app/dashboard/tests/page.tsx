@@ -37,6 +37,7 @@ const styles = `
 .rc-stat{background:var(--panel,#11152b);border:1px solid var(--line,#ffffff16);border-radius:14px;padding:14px 16px}
 .rc-stat b{display:block;font-size:24px;margin-top:4px}
 .rc-stat span{color:var(--muted,#a5a9c7);font-size:13px}
+.rc-file{color:#f2c46d;text-decoration:none;font-weight:600;white-space:nowrap}.rc-file:hover{text-decoration:underline}
 .rc-table-wrap{overflow-x:auto;background:var(--panel,#11152b);border:1px solid var(--line,#ffffff16);border-radius:14px}
 .rc-table{width:100%;border-collapse:collapse;font-size:14px;min-width:720px}
 .rc-table th,.rc-table td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line,#ffffff16);white-space:nowrap}
@@ -188,7 +189,7 @@ export default function PracticeTestsPage() {
     </section>
 
     <section className="rc-section" id="report-card">
-      <div className="rc-head"><div><span className="pill"><BarChart3 size={14}/> REPORT CARD</span><h2>Your test history</h2><p className="muted">Every attempt you have submitted, newest first.</p></div></div>
+      <div className="rc-head"><div><span className="pill"><BarChart3 size={14}/> REPORT CARD</span><h2>Your test history</h2><p className="muted">Every attempt has its own result sheet. Tap 📄 to open it or save it as a PDF.</p></div></div>
       {attemptNote && <p className="muted" role="status">{attemptNote}</p>}
       {!message && !attempts.length && !attemptNote && <div className="panel empty">You have not submitted a test yet. Your scores will appear here after your first attempt.</div>}
       {summary && <div className="rc-stats">
@@ -209,7 +210,7 @@ export default function PracticeTestsPage() {
             const unattempted = known ? Math.max(0, a.total - (a.attempted as number)) : null;
             const accuracy = known && (a.attempted as number) > 0 ? `${pct(a.score, a.attempted as number)}%` : known ? "—" : "—";
             rows.push(<tr key={a.id}>
-              <td>#{list.length - index}</td>
+              <td><Link className="rc-file" href={`/dashboard/tests/result/${a.id}`}>📄 Result #{list.length - index}</Link></td>
               <td><b>{a.score}/{a.total}</b> <span className="muted">({pct(a.score, a.total)}%)</span></td>
               <td className="rc-good">{a.score}</td>
               <td className="rc-bad">{wrong ?? "—"}</td>

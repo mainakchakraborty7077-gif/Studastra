@@ -31,7 +31,7 @@ const NAV = [
   { en: "Question Bank", icon: Library },
   { en: "PYQ Zone", icon: Orbit, href: "/dashboard/pyq-zone" },
   { en: "Notes", icon: StickyNote, href: "#space" },
-  { en: "Ask AI", icon: Sparkles, href: "/dashboard/ask-ai" },
+  { en: "Ask Astra", icon: Sparkles, href: "/dashboard/ask-ai" },
   { en: "Quiz", icon: Target },
   { en: "Tests", icon: ClipboardCheck, href: "/dashboard/tests" },
   { en: "Focus Timer", icon: Timer, href: "/dashboard/focus" },
