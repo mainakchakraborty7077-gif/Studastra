@@ -11,10 +11,17 @@ import {
   type ContentSubject,
   type LearningVideo,
 } from "@/lib/learning-content";
-import { placeVideo, withLibraryTag, type LibraryLanguage } from "@/lib/learning-library";
+import { BASICS_CHAPTER, placeVideo, syllabusChapters, withLibraryTag, type LibraryBoard, type LibraryLanguage } from "@/lib/learning-library";
+
+const BATCH_OPTIONS: { value: ContentClass | "9" | "10"; label: string; ready: boolean }[] = [
+  { value: "11", label: "Vidya Ekadosh · Class 11", ready: true },
+  { value: "12", label: "Cosmo Twelve · Class 12", ready: true },
+  { value: "9", label: "Vidya Nabam · Class 9 (opens soon)", ready: false },
+  { value: "10", label: "Cosmo Ten · Class 10 (opens soon)", ready: false },
+];
+const CUSTOM = "__custom__";
 
 const SUBJECTS: ContentSubject[] = ["Physics", "Chemistry", "Mathematics", "Biology"];
-const CLASSES: ContentClass[] = ["11", "12"];
 const VIDEO_MIME_BY_EXTENSION: Record<string, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
@@ -37,6 +44,9 @@ export default function AdminVideosPage() {
   const [subject, setSubject] = useState<ContentSubject>("Physics");
   const [classLevel, setClassLevel] = useState<ContentClass>("11");
   const [chapter, setChapter] = useState<string>(SYLLABUS_BY_CLASS["11"].Physics[0]);
+  const [customChapter, setCustomChapter] = useState("");
+  const [kind, setKind] = useState<"chapter" | "basic">("chapter");
+  const [board, setBoard] = useState<LibraryBoard | "">("");
   const [playlistOrder, setPlaylistOrder] = useState(1);
   const [language, setLanguage] = useState<LibraryLanguage | "">("");
   const [sourceType, setSourceType] = useState<"youtube" | "file">("youtube");
@@ -46,7 +56,8 @@ export default function AdminVideosPage() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("Loading videos...");
 
-  const chapters: readonly string[] = SYLLABUS_BY_CLASS[classLevel][subject];
+  const chapters: readonly string[] = syllabusChapters(classLevel, subject).filter((c) => c !== BASICS_CHAPTER);
+  const finalChapter = kind === "basic" ? BASICS_CHAPTER : chapter === CUSTOM ? customChapter.trim() || "Other" : chapter;
 
   async function loadVideos() {
     const supabase = createClient();
@@ -71,7 +82,7 @@ export default function AdminVideosPage() {
   }, []);
 
   useEffect(() => {
-    if (!chapters.includes(chapter)) setChapter(chapters[0]);
+    if (chapter !== CUSTOM && !chapters.includes(chapter)) setChapter(chapters[0]);
   }, [chapters, chapter]);
 
   useEffect(() => {
@@ -79,12 +90,12 @@ export default function AdminVideosPage() {
       (video) =>
         video.class_level === classLevel &&
         video.subject === subject &&
-        video.chapter === chapter,
+        video.chapter === finalChapter,
     );
     setPlaylistOrder(
       Math.max(0, ...currentPlaylist.map((video) => video.playlist_order || 0)) + 1,
     );
-  }, [videos, classLevel, subject, chapter]);
+  }, [videos, classLevel, subject, finalChapter]);
 
   async function addVideo(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -129,10 +140,10 @@ export default function AdminVideosPage() {
         .from("learning_videos")
         .insert({
           title: title.trim(),
-          description: withLibraryTag(description.trim(), { language: language || undefined }),
+          description: withLibraryTag(description.trim(), { language: language || undefined, board: board || undefined }),
           subject,
           class_level: classLevel,
-          chapter,
+          chapter: finalChapter,
           playlist_order: playlistOrder,
           youtube_url: sourceType === "youtube" ? youtubeUrl.trim() : null,
           file_path: uploadedPath,
@@ -180,6 +191,14 @@ export default function AdminVideosPage() {
     setMessage("Video removed.");
   }
 
+  async function moveVideo(video: LearningVideo, newChapter: string) {
+    if (!newChapter || newChapter === video.chapter) return;
+    const { error } = await createClient().from("learning_videos").update({ chapter: newChapter }).eq("id", video.id);
+    if (error) { setMessage(error.message); return; }
+    setVideos((current) => current.map((item) => (item.id === video.id ? { ...item, chapter: newChapter } : item)));
+    setMessage(`Moved "${video.title}" to ${newChapter}.`);
+  }
+
   async function togglePublished(video: LearningVideo) {
     const supabase = createClient();
     const { error } = await supabase
@@ -214,24 +233,43 @@ export default function AdminVideosPage() {
           </select>
         </div>
         <div>
-          <label htmlFor="video-class">Class</label>
+          <label htmlFor="video-class">Batch / class</label>
           <select
             id="video-class"
             value={classLevel}
-            onChange={(event) => {
-              setClassLevel(event.target.value as ContentClass);
-              setChapter(SYLLABUS_BY_CLASS[event.target.value as ContentClass][subject][0]);
-            }}
+            onChange={(event) => setClassLevel(event.target.value as ContentClass)}
           >
-            {CLASSES.map((item) => <option key={item} value={item}>Class {item}</option>)}
+            {BATCH_OPTIONS.map((item) => <option key={item.value} value={item.value} disabled={!item.ready}>{item.label}</option>)}
           </select>
         </div>
         <div>
-          <label htmlFor="video-chapter">Syllabus chapter</label>
-          <select id="video-chapter" value={chapter} onChange={(event) => setChapter(event.target.value)}>
-            {chapters.map((item) => <option key={item} value={item}>{item}</option>)}
+          <label htmlFor="video-board">Board</label>
+          <select id="video-board" value={board} onChange={(event) => setBoard(event.target.value as LibraryBoard | "")}>
+            <option value="">All boards</option>
+            <option value="wb">WB Board only</option>
+            <option value="cbse">CBSE only</option>
+            <option value="icse">ICSE / ISC only</option>
           </select>
         </div>
+        <div>
+          <label htmlFor="video-kind">Video type</label>
+          <select id="video-kind" value={kind} onChange={(event) => setKind(event.target.value as "chapter" | "basic")}>
+            <option value="chapter">Chapter video</option>
+            <option value="basic">Basic video (foundation, shown first)</option>
+          </select>
+        </div>
+        {kind === "chapter" && (
+          <div>
+            <label htmlFor="video-chapter">Syllabus chapter</label>
+            <select id="video-chapter" value={chapter} onChange={(event) => setChapter(event.target.value)}>
+              {chapters.map((item) => <option key={item} value={item}>{item}</option>)}
+              <option value={CUSTOM}>Other topic (type it)…</option>
+            </select>
+            {chapter === CUSTOM && (
+              <input style={{ marginTop: 8 }} required maxLength={80} value={customChapter} onChange={(event) => setCustomChapter(event.target.value)} placeholder="Topic name, e.g. Pair of Straight Lines" />
+            )}
+          </div>
+        )}
         <div>
           <label htmlFor="video-language">Language</label>
           <select id="video-language" value={language} onChange={(event) => setLanguage(event.target.value as LibraryLanguage | "")}>
@@ -285,7 +323,11 @@ export default function AdminVideosPage() {
             <p className="ad-meta">{video.youtube_url ? "YouTube" : "Video file"} · {placement.language} · {video.published ? "Published" : "Draft"}</p>
             <div>
               <button type="button" className="ad-ghost" onClick={() => void togglePublished(video)}>{video.published ? "Unpublish" : "Publish"}</button>{" "}
-              <button type="button" className="ad-ghost" onClick={() => void deleteVideo(video)}>Delete</button>
+              <button type="button" className="ad-ghost" onClick={() => void deleteVideo(video)}>Delete</button>{" "}
+              <select aria-label="Move to chapter" value="" onChange={(event) => void moveVideo(video, event.target.value)} style={{ maxWidth: 230 }}>
+                <option value="">Move to chapter…</option>
+                {syllabusChapters(video.class_level, video.subject).map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
             </div>
           </article>
           );

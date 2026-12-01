@@ -4,12 +4,19 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ContentClass, ContentSubject } from "@/lib/learning-content";
 import {
   chapterSortIndex,
+  EXTRA_CHAPTERS,
   LIBRARY_LANGUAGES,
   OTHER_CHAPTER,
   syllabusChapters,
   UNSPECIFIED_LANGUAGE,
   type LibraryPlacement,
 } from "@/lib/learning-library";
+
+function chapterLabel(chapter: string): string {
+  if (chapter === OTHER_CHAPTER) return "Other / uncategorised";
+  if (chapter === "Basics") return "⭐ Basic videos";
+  return chapter;
+}
 
 export type LibraryItem<T> = LibraryPlacement & {
   item: T;
@@ -63,7 +70,8 @@ export default function LibraryBrowser<T>({
     if (showEmpty) {
       for (const classLevel of CLASSES) {
         for (const subject of SUBJECTS) {
-          for (const chapter of syllabusChapters(classLevel, subject)) {
+          // Empty folders only for core chapters; Basics and extra topics appear once they have videos.
+          for (const chapter of syllabusChapters(classLevel, subject).filter((c) => c !== "Basics" && !(EXTRA_CHAPTERS[classLevel]?.[subject] ?? []).includes(c))) {
             const key = keyOf(classLevel, subject, chapter);
             map.set(key, { key, subject, classLevel, chapter, items: [] });
           }
@@ -191,7 +199,7 @@ export default function LibraryBrowser<T>({
                     >
                       <span className="lb-icon" aria-hidden>📁</span>
                       <span className="lb-folder-copy">
-                        <strong>{folder.chapter === OTHER_CHAPTER ? "Other / uncategorised" : folder.chapter}</strong>
+                        <strong>{chapterLabel(folder.chapter)}</strong>
                         <small>
                           {count === 0 ? "Coming soon" : `${count} ${count === 1 ? noun.replace(/s$/, "") : noun}`}
                           {count > 0 && (en > 0 || bn > 0) ? ` · EN ${en} · বাং ${bn}` : ""}
@@ -209,7 +217,7 @@ export default function LibraryBrowser<T>({
       {openFolder && !openLanguage && (
         <section className="lb-group">
           <p className="lb-meta">CLASS {openFolder.classLevel} · {openFolder.subject.toUpperCase()}</p>
-          <h2 className="lb-chapter-title">{openFolder.chapter === OTHER_CHAPTER ? "Other / uncategorised" : openFolder.chapter}</h2>
+          <h2 className="lb-chapter-title">{chapterLabel(openFolder.chapter)}</h2>
           <div className="lb-grid lb-grid-lang">
             {languageFolders.map((language) => {
               const count = openFolder.items.filter((entry) => entry.language === language).length;
@@ -236,13 +244,13 @@ export default function LibraryBrowser<T>({
       {openFolder && openLanguage && (
         <section className="lb-group">
           <p className="lb-meta">CLASS {openFolder.classLevel} · {openFolder.subject.toUpperCase()} · {LANGUAGE_LABEL[openLanguage].toUpperCase()}</p>
-          <h2 className="lb-chapter-title">{openFolder.chapter === OTHER_CHAPTER ? "Other / uncategorised" : openFolder.chapter}</h2>
+          <h2 className="lb-chapter-title">{chapterLabel(openFolder.chapter)}</h2>
           {languageItems.length === 0 ? (
             <section className="lb-empty">No {noun} in this folder yet.</section>
           ) : (
             renderItems(languageItems, { chapter: openFolder.chapter, language: openLanguage })
           )}
-          <button type="button" className="lb-back" onClick={() => setOpenLanguage(null)}>← Back to {openFolder.chapter === OTHER_CHAPTER ? "folder" : openFolder.chapter}</button>
+          <button type="button" className="lb-back" onClick={() => setOpenLanguage(null)}>← Back to {openFolder.chapter === OTHER_CHAPTER ? "folder" : chapterLabel(openFolder.chapter)}</button>
         </section>
       )}
     </div>

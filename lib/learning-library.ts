@@ -20,7 +20,25 @@ export const LIBRARY_LANGUAGES: LibraryLanguage[] = ["English", "Bangla"];
 export const OTHER_CHAPTER = "Other";
 export const UNSPECIFIED_LANGUAGE = "Unspecified";
 
-export type LibraryTag = { chapter?: string; language?: LibraryLanguage };
+export type LibraryBoard = "wb" | "cbse" | "icse";
+export type LibraryTag = { chapter?: string; language?: LibraryLanguage; board?: LibraryBoard };
+
+/** Foundation videos that sit above the chapters ("Basic videos" in the admin panel). */
+export const BASICS_CHAPTER = "Basics";
+
+/** JEE-style chapters that NCERT folds into bigger chapters, so admins can file videos precisely. */
+export const EXTRA_CHAPTERS: Record<string, Partial<Record<ContentSubject, string[]>>> = {
+  "11": {
+    Physics: ["Basic Maths for Physics", "Vectors", "Circular Motion", "Friction", "Centre of Mass and Collisions", "Surface Tension and Viscosity", "Calorimetry and Heat Transfer"],
+    Chemistry: ["Mole Concept", "Gaseous State", "Ionic Equilibrium", "Hydrogen", "s-Block Elements", "p-Block Elements (Group 13 and 14)", "General Organic Chemistry", "Isomerism", "Environmental Chemistry"],
+    Mathematics: ["Basic Maths and Logarithms", "Quadratic Equations", "Trigonometric Equations", "Properties of Triangles", "Circles", "Parabola", "Ellipse", "Hyperbola", "Mathematical Reasoning"],
+  },
+  "12": {
+    Physics: ["Capacitors", "Error Analysis and Experiments", "Communication Systems"],
+    Chemistry: ["Solid State", "Surface Chemistry", "Metallurgy", "Polymers", "Chemistry in Everyday Life", "Practical Chemistry"],
+    Mathematics: ["Definite Integration", "Area Under Curves"],
+  },
+};
 
 const TAG_RE = /\[\[([^\]]*)\]\]/;
 
@@ -36,6 +54,7 @@ export function parseLibraryTag(text: string | null | undefined): LibraryTag & {
     const value = part.slice(index + 1).trim();
     if (!value) continue;
     if (key === "chapter") tag.chapter = value;
+    if (key === "board" && ["wb", "cbse", "icse"].includes(value.toLowerCase())) tag.board = value.toLowerCase() as LibraryBoard;
     if (key === "lang" || key === "language") {
       const lang = normalizeLanguage(value);
       if (lang) tag.language = lang;
@@ -49,6 +68,7 @@ export function withLibraryTag(text: string, tag: LibraryTag): string {
   const parts: string[] = [];
   if (tag.chapter) parts.push("chapter:" + tag.chapter.replace(/[|\]]/g, " ").trim());
   if (tag.language) parts.push("lang:" + tag.language);
+  if (tag.board) parts.push("board:" + tag.board);
   if (parts.length === 0) return clean;
   const marker = "[[" + parts.join("|") + "]]";
   return clean ? marker + " " + clean : marker;
@@ -207,7 +227,11 @@ const CHAPTER_ALIASES: Record<ContentClass, Partial<Record<ContentSubject, Recor
 };
 
 export function syllabusChapters(classLevel: ContentClass, subject: ContentSubject): readonly string[] {
-  return SYLLABUS_BY_CLASS[classLevel]?.[subject] ?? [];
+  return [
+    BASICS_CHAPTER,
+    ...(SYLLABUS_BY_CLASS[classLevel]?.[subject] ?? []),
+    ...(EXTRA_CHAPTERS[classLevel]?.[subject] ?? []),
+  ];
 }
 
 function norm(value: string): string {
@@ -293,7 +317,7 @@ export function placeVideo(video: {
   subject: ContentSubject;
   class_level: ContentClass;
   chapter: string;
-}): LibraryPlacement & { cleanDescription: string } {
+}): LibraryPlacement & { cleanDescription: string; board?: LibraryBoard } {
   const tag = parseLibraryTag(video.description);
   const chapter =
     canonicalChapter(video.class_level, video.subject, video.chapter) ??
@@ -301,5 +325,5 @@ export function placeVideo(video: {
     detectChapter(video.class_level, video.subject, video.title, tag.text) ??
     OTHER_CHAPTER;
   const language = tag.language ?? detectLanguage(video.title, tag.text) ?? UNSPECIFIED_LANGUAGE;
-  return { chapter, language, cleanDescription: tag.text };
+  return { chapter, language, cleanDescription: tag.text, board: tag.board };
 }

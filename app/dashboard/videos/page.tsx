@@ -10,6 +10,7 @@ import {
   type LearningVideo,
 } from "@/lib/learning-content";
 import { placeVideo } from "@/lib/learning-library";
+import { readSavedBatch } from "@/lib/batches";
 import LibraryBrowser, { type LibraryItem } from "@/components/LibraryBrowser";
 
 type VideoWithUrl = LearningVideo & { signedUrl: string | null; cleanDescription?: string };
@@ -75,9 +76,13 @@ export default function StudentVideosPage() {
   }, [router]);
 
   const libraryItems = useMemo<LibraryItem<VideoWithUrl>[]>(
-    () =>
-      videos.map((video) => {
-        const placement = placeVideo(video);
+    () => {
+      const board = readSavedBatch()?.board;
+      return videos
+        .map((video) => ({ video, placement: placeVideo(video) }))
+        // A video tagged for one board shows only to students of that board.
+        .filter(({ placement }) => !placement.board || !board || placement.board === board)
+        .map(({ video, placement }) => {
         return {
           item: { ...video, cleanDescription: placement.cleanDescription },
           subject: video.subject,
@@ -85,7 +90,8 @@ export default function StudentVideosPage() {
           chapter: placement.chapter,
           language: placement.language,
         };
-      }),
+      });
+    },
     [videos],
   );
 
