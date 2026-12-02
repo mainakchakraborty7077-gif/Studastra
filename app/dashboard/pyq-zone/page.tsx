@@ -128,7 +128,7 @@ export default function PyqZonePage() {
       </section>
       <section className="year-ranges" aria-label="Filter by recent years"><span>RECENT YEARS</span><button className={yearRange === null ? "active" : ""} onClick={() => setYearRange(null)}>All</button>{yearRanges.map(n => <button className={yearRange === n ? "active" : ""} key={n} onClick={() => setYearRange(n)}>Last {n} {n === 1 ? "year" : "years"}</button>)}</section>
       {status && <div className="empty"><div className="empty-icon"><CircleHelp size={24}/></div><h2>Your archive is taking shape</h2><p>{status}</p><a className="source-link" href="https://my.newtonschool.co/study-buddy" target="_blank" rel="noreferrer">Open Newton School Study Buddy <ArrowUpRight size={16}/></a></div>}
-      {!status && filtered.length === 0 && <div className="empty"><div className="empty-icon"><Orbit size={25}/></div><h2>No questions in this orbit yet</h2><p>The current uploads cover JEE Main Chemistry. Try another Chemistry chapter or year.</p></div>}
+      {!status && filtered.length === 0 && <div className="empty"><div className="empty-icon"><Orbit size={25}/></div><h2>{items.length === 0 ? "New questions are coming soon" : "No questions in this orbit yet"}</h2><p>{items.length === 0 ? "Fresh PYQs are being added. Check back soon!" : "Try another chapter or year."}</p></div>}
       {!status && <div className="question-list">{filtered.slice(0, visibleCount).map(q => <article className="question-card" key={q.id}>
         <div className="q-meta"><span className="q-num">{String(q.question_number).padStart(2, "0")}</span><span>{q.subject}</span>{q.topic && <><i/> <span>{q.topic}</span></>}<b>{q.year}{q.paper ? ` · ${q.paper}` : ""}</b></div>
         {q.image
