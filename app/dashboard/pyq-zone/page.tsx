@@ -13,6 +13,7 @@ type Question = {
   topic: string | null; paper: string | null; prompt: string; options: string[];
   question_type: string; source_url: string | null; source_name: string; question_number: number;
   answer: string | number | null; explanation?: string; source_page?: number;
+  image?: string; image_w?: number; image_h?: number;
 };
 
 const exams = ["JEE Main", "JEE Advanced"] as const;
@@ -130,9 +131,12 @@ export default function PyqZonePage() {
       {!status && filtered.length === 0 && <div className="empty"><div className="empty-icon"><Orbit size={25}/></div><h2>No questions in this orbit yet</h2><p>The current uploads cover JEE Main Chemistry. Try another Chemistry chapter or year.</p></div>}
       {!status && <div className="question-list">{filtered.slice(0, visibleCount).map(q => <article className="question-card" key={q.id}>
         <div className="q-meta"><span className="q-num">{String(q.question_number).padStart(2, "0")}</span><span>{q.subject}</span>{q.topic && <><i/> <span>{q.topic}</span></>}<b>{q.year}{q.paper ? ` · ${q.paper}` : ""}</b></div>
-        <p className="prompt">{q.prompt}</p>
-        <div className="options">{q.options.map((o, oi) => <div className="option" key={oi}><span>{String.fromCharCode(65 + oi)}</span>{o}</div>)}</div>
-        {q.source_url && <a className="question-page-link" href={q.source_url} target="_blank" rel="noreferrer">View full question <ArrowUpRight size={13}/></a>}
+        {q.image
+          ? <div className="q-image"><img src={q.image} width={q.image_w} height={q.image_h} alt={q.prompt.slice(0, 300)} loading="lazy" /></div>
+          : <>
+              <p className="prompt">{q.prompt}</p>
+              <div className="options">{q.options.map((o, oi) => <div className="option" key={oi}><span>{String.fromCharCode(65 + oi)}</span>{o}</div>)}</div>
+            </>}
         <PracticeBox q={q} helped={open === q.id} />
         <button className="answer-toggle" onClick={() => reveal(q.id)}>{open === q.id ? "Hide answer" : "Show answer"}<ChevronDown size={16} className={open === q.id ? "turned" : ""}/></button>
         {open === q.id && <div className="answer"><b>Answer</b><p>{q.answer ?? "Not available in the answer key."}</p>{q.explanation && <p>{q.explanation}</p>}</div>}
@@ -151,5 +155,6 @@ const extraStyles = `
 `;
 
 const chapterStyles = `
+.q-image{margin:14px 0 4px;padding:14px 16px;border-radius:12px;background:#fbfdfe;overflow-x:auto}.q-image img{display:block;max-width:100%;height:auto;image-rendering:auto}
 .chapter-section{margin:0 0 18px;padding:16px;border:1px solid rgba(190,229,242,.1);border-radius:16px;background:rgba(12,23,32,.58)}.chapter-heading{display:flex;align-items:center;justify-content:space-between;margin:0 2px 13px}.chapter-heading>div>span{font-size:9px;letter-spacing:.15em;color:#6c9ba8}.chapter-heading h2{margin:3px 0 0;font-size:17px;color:#e7f6fa}.chapter-heading>small{color:#698895;font-size:11px}.chapter-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.chapter-card{min-height:66px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;padding:10px 12px;border:1px solid rgba(171,216,232,.1);border-radius:11px;background:rgba(8,18,26,.76);color:#d6e7eb;text-align:left;font:inherit;cursor:pointer;transition:border-color .18s,background .18s,transform .18s}.chapter-card:hover{border-color:#3e9dac;background:#112a35;transform:translateY(-1px)}.chapter-card.selected{border-color:#46c3d2;background:linear-gradient(115deg,#123846,#142735);box-shadow:0 0 18px #34d4e510}.chapter-card b{font-size:12px;font-weight:600;line-height:1.3}.chapter-card span{color:#77949e;font-size:10px}.question-page-link{display:inline-flex;align-items:center;gap:5px;margin-top:2px;color:#70cfdb;text-decoration:none;font-size:11px}.question-page-link:hover{color:#a3f4fa}@media(max-width:850px){.chapter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.chapter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.chapter-section{padding:12px}.chapter-card{min-height:62px;padding:9px}.chapter-card b{font-size:11px}}
 `;
