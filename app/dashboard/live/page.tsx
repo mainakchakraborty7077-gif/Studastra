@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
@@ -25,6 +25,9 @@ export default function StudentLivePage() {
   const [speaker, setSpeaker] = useState<{ id: string; name: string; cam: boolean } | null>(null);
   const [note, setNote] = useState("");
   const [needTap, setNeedTap] = useState(false);
+  const [fs, setFs] = useState(false);
+  const vbox = useRef<HTMLDivElement>(null);
+  const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
 
   const mainVideo = useRef<HTMLVideoElement>(null);
   const guestVideo = useRef<HTMLVideoElement>(null);
@@ -217,6 +220,69 @@ export default function StudentLivePage() {
 
   useEffect(() => { chatEnd.current?.scrollIntoView({ block: "nearest" }); }, [chat]);
 
+  // ---------- fullscreen ----------
+  useEffect(() => {
+    const d = document as Document & { webkitFullscreenElement?: Element };
+    const on = () => {
+      const now = !!(d.fullscreenElement || d.webkitFullscreenElement);
+      setFs(now);
+      if (!now) { const o = screen.orientation as ScreenOrientation & { unlock?: () => void }; try { o?.unlock?.(); } catch { /* ignore */ } }
+      // Some browsers pause media when leaving fullscreen: keep the class playing with sound.
+      window.setTimeout(() => { void mainVideo.current?.play().catch(() => {}); void guestAudio.current?.play().catch(() => {}); }, 50);
+    };
+    document.addEventListener("fullscreenchange", on);
+    document.addEventListener("webkitfullscreenchange", on);
+    const v = mainVideo.current;
+    // iPhone: the video's own native fullscreen ends with this event.
+    const iosEnd = () => { setFs(false); window.setTimeout(() => void v?.play().catch(() => {}), 50); };
+    v?.addEventListener("webkitendfullscreen", iosEnd);
+    return () => {
+      document.removeEventListener("fullscreenchange", on);
+      document.removeEventListener("webkitfullscreenchange", on);
+      v?.removeEventListener("webkitendfullscreen", iosEnd);
+    };
+  }, [info]);
+
+  async function toggleFullscreen() {
+    const d = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void; webkitFullscreenEnabled?: boolean };
+    const box = vbox.current as (HTMLDivElement & { webkitRequestFullscreen?: () => void }) | null;
+    const v = mainVideo.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void; webkitSupportsFullscreen?: boolean }) | null;
+    if (!box || !v) return;
+    if (d.fullscreenElement || d.webkitFullscreenElement) {
+      try { if (d.exitFullscreen) await d.exitFullscreen(); else d.webkitExitFullscreen?.(); } catch { /* ignore */ }
+      return;
+    }
+    // Make sure sound is on: this tap counts as the user gesture browsers need.
+    v.muted = false;
+    void v.play().catch(() => {});
+    void guestAudio.current?.play().catch(() => {});
+    setNeedTap(false);
+    const canBox = !!(document.fullscreenEnabled || d.webkitFullscreenEnabled) && !!(box.requestFullscreen || box.webkitRequestFullscreen);
+    try {
+      if (!canBox) throw new Error("no element fullscreen");
+      if (box.requestFullscreen) await box.requestFullscreen({ navigationUI: "hide" });
+      else box.webkitRequestFullscreen?.();
+      // Phones: turn to landscape for a wide class video (Android; ignored where unsupported).
+      if (window.matchMedia("(pointer: coarse)").matches) {
+        const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+        await o?.lock?.("landscape").catch(() => {});
+      }
+    } catch {
+      // iPhone Safari only allows the video element itself to go fullscreen.
+      if (v.webkitEnterFullscreen) { try { v.webkitEnterFullscreen(); } catch { /* not ready yet */ } }
+    }
+  }
+
+  /** Double-tap / double-click on the video toggles fullscreen. */
+  function onVideoTap(e: ReactPointerEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest("button,a,input,label")) return;
+    const now = Date.now(), last = lastTap.current;
+    if (last && now - last.t < 320 && Math.abs(e.clientX - last.x) < 40 && Math.abs(e.clientY - last.y) < 40) {
+      lastTap.current = null;
+      void toggleFullscreen();
+    } else lastTap.current = { t: now, x: e.clientX, y: e.clientY };
+  }
+
   function sendChat(e: FormEvent) {
     e.preventDefault();
     const t = text.trim();
@@ -268,19 +334,27 @@ export default function StudentLivePage() {
 
             <div className="sl-grid">
               <div className="sl-card sl-stage">
-                <video ref={mainVideo} className="sl-video" playsInline autoPlay />
-                {state !== "watching" && (
-                  <div className="sl-overlay">
-                    {state === "ended"
-                      ? <><p>This class has ended. See you next time! ✨</p><button type="button" className="sl-btn" onClick={rejoin}>Look for another class</button></>
-                      : <p>Connecting to the class…</p>}
-                  </div>
-                )}
-                {needTap && state === "watching" && <button type="button" className="sl-tap" onClick={() => { void mainVideo.current?.play(); void guestAudio.current?.play().catch(() => {}); setNeedTap(false); }}>🔊 Tap to turn on sound</button>}
+                <div ref={vbox} className={`sl-vbox ${fs ? "fs" : ""}`} onPointerUp={onVideoTap}>
+                  <video ref={mainVideo} className="sl-video" playsInline autoPlay controls={false} disablePictureInPicture onDoubleClick={(e) => e.preventDefault()} />
+                  {state !== "watching" && (
+                    <div className="sl-overlay">
+                      {state === "ended"
+                        ? <><p>This class has ended. See you next time! ✨</p><button type="button" className="sl-btn" onClick={rejoin}>Look for another class</button></>
+                        : <p>Connecting to the class…</p>}
+                    </div>
+                  )}
+                  {needTap && state === "watching" && <button type="button" className="sl-tap" onClick={() => { void mainVideo.current?.play(); void guestAudio.current?.play().catch(() => {}); setNeedTap(false); }}>🔊 Tap to turn on sound</button>}
+                  <div className={`sl-guest ${otherSpeaker?.cam ? "" : "hide"}`}><video ref={guestVideo} playsInline autoPlay muted /></div>
+                  {otherSpeaker && fs && <p className="sl-speaking sl-fs-speaking">🎙️ {otherSpeaker.name} is asking a doubt</p>}
+                  <video ref={selfVideo} className={`sl-self ${hand === "speaking" && withCam ? "" : "hide"}`} playsInline autoPlay muted />
+                  {state === "watching" && (
+                    <button type="button" className="sl-fsbtn" onClick={() => void toggleFullscreen()} aria-label={fs ? "Exit fullscreen" : "Fullscreen"} title={fs ? "Exit fullscreen (double-tap video)" : "Fullscreen (or double-tap the video)"}>
+                      {fs ? "✕ Exit" : "⛶ Fullscreen"}
+                    </button>
+                  )}
+                </div>
                 <audio ref={guestAudio} autoPlay />
-                <div className={`sl-guest ${otherSpeaker?.cam ? "" : "hide"}`}><video ref={guestVideo} playsInline autoPlay muted /></div>
                 {otherSpeaker && <p className="sl-speaking">🎙️ {otherSpeaker.name} is asking a doubt</p>}
-                <video ref={selfVideo} className={`sl-self ${hand === "speaking" && withCam ? "" : "hide"}`} playsInline autoPlay muted />
 
                 {state !== "ended" && (
                   <div className="sl-controls">
@@ -328,13 +402,23 @@ const css = `
 .sl-grid{display:grid;grid-template-columns:1.8fr 1fr;gap:16px;align-items:start}
 .sl-stage{position:relative;padding:10px}
 .sl-video{display:block;width:100%;aspect-ratio:16/9;background:#03040c;border-radius:16px;object-fit:contain}
-.sl-overlay{position:absolute;left:10px;right:10px;top:10px;aspect-ratio:16/9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border-radius:16px;background:rgba(3,4,12,.75);text-align:center;padding:20px;box-sizing:border-box}
+.sl-vbox{position:relative;border-radius:16px;overflow:hidden;background:#03040c;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.sl-vbox.fs,.sl-vbox:fullscreen{border-radius:0;width:100vw;height:100vh;height:100dvh;display:flex;align-items:center;justify-content:center;background:#000}
+.sl-vbox:-webkit-full-screen{border-radius:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#000}
+.sl-vbox.fs .sl-video,.sl-vbox:fullscreen .sl-video{width:100%;height:100%;aspect-ratio:auto;border-radius:0;object-fit:contain}
+.sl-vbox:-webkit-full-screen .sl-video{width:100%;height:100%;aspect-ratio:auto;border-radius:0;object-fit:contain}
+.sl-vbox.fs .sl-overlay{aspect-ratio:auto;bottom:0;border-radius:0}
+.sl-fsbtn{position:absolute;right:10px;bottom:10px;z-index:3;padding:9px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:rgba(3,4,12,.6);color:#fff;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.sl-fsbtn:hover{background:rgba(3,4,12,.8)}
+.sl-vbox.fs .sl-fsbtn{right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom))}
+.sl-fs-speaking{position:absolute;left:14px;bottom:14px;margin:0;padding:6px 12px;border-radius:10px;background:rgba(3,4,12,.65);z-index:3}
+.sl-overlay{position:absolute;left:0;right:0;top:0;aspect-ratio:16/9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border-radius:16px;background:rgba(3,4,12,.75);text-align:center;padding:20px;box-sizing:border-box}
 .sl-overlay p{margin:0;font-size:16px}
 .sl-tap{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);padding:12px 20px;border-radius:99px;border:0;background:#f2c46d;color:#2a1d03;font-weight:700;cursor:pointer;font-family:inherit}
-.sl-guest{position:absolute;right:22px;top:22px;width:24%;border-radius:12px;overflow:hidden;border:2px solid #b9a6ff}
+.sl-guest{position:absolute;right:12px;top:12px;z-index:2;width:24%;border-radius:12px;overflow:hidden;border:2px solid #b9a6ff}
 .sl-guest video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#03040c}
 .sl-guest.hide,.sl-self.hide{display:none}
-.sl-self{position:absolute;left:22px;top:22px;width:20%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;border:2px solid #f2c46d;background:#03040c}
+.sl-self{position:absolute;left:12px;top:12px;z-index:2;width:20%;aspect-ratio:4/3;object-fit:cover;border-radius:12px;border:2px solid #f2c46d;background:#03040c}
 .sl-speaking{margin:10px 4px 0;font-size:14px;color:#b9a6ff}
 .sl-controls{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:12px;padding:0 4px}
 .sl-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,#f7d58c,#f2c46d);color:#2a1d03;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit}

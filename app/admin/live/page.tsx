@@ -5,8 +5,11 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import AdminShell from "@/components/AdminShell";
 import { createClient } from "@/lib/supabase/client";
 import { EDU, LOBBY, Peer, mediaError, newId, readMembers, roomTopic, type ChatMsg, type LiveInfo, type Member, type Signal } from "@/lib/liveClass";
+import { Board } from "@/lib/board";
+import { BoardLink, type LinkPeer, type Pen } from "@/lib/boardSync";
+import { BoardSurface, BoardToolbar, defaultPen } from "@/components/BoardKit";
 
-type Source = "camera" | "screen" | "both";
+type Source = "camera" | "screen" | "both" | "board" | "boardcam";
 type Video = { track: MediaStreamTrack; stop: () => void; label: string };
 type StudentPeer = { peer: Peer; video: RTCRtpSender; guestA: RTCRtpSender; guestV: RTCRtpSender };
 type Hand = { id: string; name: string; at: number };
@@ -38,6 +41,17 @@ function Studio() {
   const [speaker, setSpeaker] = useState<Speaker | null>(null);
   const [connected, setConnected] = useState(0);
   const [hasMedia, setHasMedia] = useState(false);
+
+  // Board (whiteboard) and the phone / tablet writing pad.
+  const [board, setBoard] = useState<Board | null>(null);
+  const [link, setLink] = useState<BoardLink | null>(null);
+  const [pads, setPads] = useState<LinkPeer[]>([]);
+  const [pen, setPen] = useState<Pen>(defaultPen);
+  const [showBoard, setShowBoard] = useState(false);
+  const [showPair, setShowPair] = useState(false);
+  const [qr, setQr] = useState("");
+  const [padUrl, setPadUrl] = useState("");
+  const boardRef = useRef<Board | null>(null);
 
   const preview = useRef<HTMLVideoElement>(null);
   const speakerVideo = useRef<HTMLVideoElement>(null);
@@ -86,6 +100,32 @@ function Studio() {
       setEducator((e) => e || (data?.full_name as string | undefined)?.trim() || (user.email || "").split("@")[0]);
     });
   }, []);
+
+  // The board lives for the whole visit (it survives ending / restarting a class) and
+  // listens for the writing pad on the educator's own board channel.
+  useEffect(() => {
+    const b = new Board();
+    boardRef.current = b; setBoard(b);
+    let l: BoardLink | null = null;
+    let gone = false;
+    const s = createClient();
+    void s.auth.getUser().then(({ data: { user } }) => {
+      if (!user || gone) return;
+      l = new BoardLink(s, user.id, "studio", b);
+      l.onPeers = (p) => setPads(p.filter((x) => x.role === "pad"));
+      setLink(l);
+    });
+    setPadUrl(`${window.location.origin}/admin/board`);
+    return () => { gone = true; l?.close(); b.destroy(); boardRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    if (!showPair || !padUrl || qr) return;
+    void import("qrcode").then((QR) => QR.toDataURL(padUrl, { margin: 1, width: 220, color: { dark: "#04222a", light: "#ffffff" } })).then(setQr).catch(() => {});
+  }, [showPair, padUrl, qr]);
+
+  // Tell the pad which class it is writing for, and where the camera corner sits.
+  useEffect(() => { link?.setMeta({ title: live ? title.trim() : "", cam: source === "boardcam" }); }, [link, live, title, source]);
 
   async function allowDevices() {
     try {
@@ -164,7 +204,47 @@ function Studio() {
     return { track: out, label: "Screen + camera", stop: () => { worker.terminate(); URL.revokeObjectURL(url); screen.stop(); cam.stop(); out.stop(); sv.srcObject = null; cv.srcObject = null; } };
   }
 
+  /** The board as video: its own canvas captured at 30 fps (1280x720, 16:9). */
+  function boardVideo(): Video {
+    const b = boardRef.current;
+    if (!b) throw new Error("The board is still loading. Try again in a moment.");
+    b.startTicker();
+    const t = b.canvas.captureStream(30).getVideoTracks()[0];
+    return { track: t, label: "Board", stop: () => t.stop() };
+  }
+
+  /** The board with the camera in the bottom-right corner. */
+  function boardCamVideo(cam: MediaStreamTrack): Video {
+    const b = boardRef.current;
+    if (!b) { cam.stop(); throw new Error("The board is still loading. Try again in a moment."); }
+    const cv = document.createElement("video"); cv.muted = true; cv.playsInline = true; cv.srcObject = new MediaStream([cam]); void cv.play();
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280; canvas.height = 720;
+    const g = canvas.getContext("2d")!;
+    const draw = () => {
+      b.render();
+      g.drawImage(b.canvas, 0, 0, 1280, 720);
+      if (cv.videoWidth) {
+        const w = 300, h = (300 * cv.videoHeight) / cv.videoWidth;
+        const x = 1280 - w - 20, y = 720 - h - 20;
+        g.fillStyle = "#f2c46d"; g.fillRect(x - 3, y - 3, w + 6, h + 6);
+        g.drawImage(cv, x, y, w, h);
+      }
+    };
+    draw();
+    const url = URL.createObjectURL(new Blob(["setInterval(function(){postMessage(0)},33)"], { type: "text/javascript" }));
+    const worker = new Worker(url);
+    worker.onmessage = draw;
+    const out = canvas.captureStream(30).getVideoTracks()[0];
+    return { track: out, label: "Board + camera", stop: () => { worker.terminate(); URL.revokeObjectURL(url); cam.stop(); out.stop(); cv.srcObject = null; } };
+  }
+
   async function buildVideo(src: Source, cam: string): Promise<Video> {
+    if (src === "board") { setSystemAudio(undefined); setShowBoard(true); return boardVideo(); }
+    if (src === "boardcam") {
+      setSystemAudio(undefined); setShowBoard(true);
+      return boardCamVideo(await openCamera(cam));
+    }
     if (src === "camera") {
       setSystemAudio(undefined);
       const t = await openCamera(cam);
@@ -185,8 +265,9 @@ function Studio() {
     for (const p of peers.current.values()) void p.video.replaceTrack(v.track).catch(() => {});
     if (preview.current) { preview.current.srcObject = new MediaStream([v.track]); void preview.current.play().catch(() => {}); }
     // Screen share stopped from the browser's own "Stop sharing" bar.
-    v.track.onended = () => { if (video.current === v) setMsg("Screen sharing stopped. Pick a video source to continue."); };
+    if (v.label === "Screen" || v.label === "Screen + camera") v.track.onended = () => { if (video.current === v) setMsg("Screen sharing stopped. Pick a video source to continue."); };
     old?.stop();
+    if (v.label !== "Board") boardRef.current?.stopTicker();
     setHasMedia(true);
   }
 
@@ -362,6 +443,7 @@ function Studio() {
     if (lobby.current) { void lobby.current.untrack(); void s.removeChannel(lobby.current); lobby.current = null; }
     if (room.current) { void s.removeChannel(room.current); room.current = null; }
     video.current?.stop(); video.current = null;
+    boardRef.current?.stopTicker();
     const a = audio.current;
     if (a) { a.mic?.stream.getTracks().forEach((t) => t.stop()); a.sys?.track.stop(); a.track.stop(); void a.ctx.close(); audio.current = null; }
   }, []);
@@ -424,15 +506,17 @@ function Studio() {
           <div><label htmlFor="lv-edu">Educator name</label><input id="lv-edu" value={educator} onChange={(e) => setEducator(e.target.value)} maxLength={80} placeholder="Your name" disabled={live} required /></div>
           <div>
             <label htmlFor="lv-src">Video source</label>
-            <select id="lv-src" value={source} disabled={busy} onChange={(e) => { const v = e.target.value as Source; setSource(v); if (live || hasMedia) void applySource(v, camId); }}>
+            <select id="lv-src" value={source} disabled={busy} onChange={(e) => { const v = e.target.value as Source; setSource(v); if (v === "board" || v === "boardcam") setShowBoard(true); if (live || hasMedia) void applySource(v, camId); }}>
               <option value="camera">Camera</option>
               <option value="screen">Screen share</option>
               <option value="both">Screen + camera (picture-in-picture)</option>
+              <option value="board">Board</option>
+              <option value="boardcam">Board + camera (corner)</option>
             </select>
           </div>
           <div>
             <label htmlFor="lv-cam">Camera</label>
-            <select id="lv-cam" value={camId} disabled={busy || source === "screen"} onChange={(e) => { setCamId(e.target.value); if (live || hasMedia) void applySource(source, e.target.value); }}>
+            <select id="lv-cam" value={camId} disabled={busy || source === "screen" || source === "board"} onChange={(e) => { setCamId(e.target.value); if (live || hasMedia) void applySource(source, e.target.value); }}>
               {cams.length === 0 && <option value="">Default camera</option>}
               {cams.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
             </select>
@@ -456,6 +540,33 @@ function Studio() {
             {live && <span className="lv-live">● LIVE · {students.length} joined · {connected} watching</span>}
           </div>
         </form>
+      </div>
+
+      <div className="ad-card lv-board">
+        <div className="lv-bhead">
+          <h3 className="lv-h">🖊️ Board</h3>
+          <span className={`lv-pad ${pads.length ? "on" : ""}`}>{pads.length ? `📱 Writing pad connected${pads.length > 1 ? ` (${pads.length})` : ""}` : "No writing pad connected"}</span>
+          <span className="lv-grow" />
+          <button type="button" className="ad-ghost" onClick={() => setShowPair((x) => !x)}>{showPair ? "Hide" : "📱 Connect phone / tablet"}</button>
+          <button type="button" className="ad-ghost" onClick={() => setShowBoard((x) => !x)}>{showBoard ? "Hide board" : "Open board"}</button>
+        </div>
+        {showPair && (
+          <div className="lv-pair">
+            {qr ? <img src={qr} alt="QR code for the writing pad page" width={150} height={150} /> : <div className="lv-qr-wait">QR…</div>}
+            <div>
+              <p><b>Write on your phone or tablet.</b> Scan this, or open the link on the device, and sign in with this same admin account. What you write there appears on this board, and this laptop keeps doing the camera / screen and the streaming.</p>
+              <p className="lv-url"><a href={padUrl} target="_blank" rel="noreferrer">{padUrl}</a></p>
+              <p className="ad-meta">Pick “Board” or “Board + camera (corner)” as the video source so students see the writing. Tip: hold the device in landscape.</p>
+            </div>
+          </div>
+        )}
+        {showBoard && board && (
+          <div className="lv-bbody">
+            <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} />
+            <BoardSurface board={board} link={link} pen={pen} camCorner={source === "boardcam"} />
+            {source !== "board" && source !== "boardcam" && <p className="ad-meta">Students don’t see the board yet. Switch the video source to “Board” or “Board + camera (corner)” — you can switch while live.</p>}
+          </div>
+        )}
       </div>
 
       <div className="lv-grid">
@@ -538,5 +649,17 @@ const css = `
 .lv-toast div{display:flex;gap:10px}
 .lv-toast .ad-btn{padding:8px 16px}
 @keyframes lvPop{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
-@media(max-width:860px){.lv-grid{grid-template-columns:1fr}}
+.lv-board{padding:16px}
+.lv-bhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.lv-bhead .lv-h{margin:0}
+.lv-grow{flex:1}
+.lv-pad{font-size:13px;padding:3px 10px;border-radius:99px;background:rgba(255,255,255,.06);color:rgba(232,241,245,.6)}
+.lv-pad.on{background:rgba(34,197,94,.15);color:#86efac}
+.lv-pair{display:flex;gap:16px;align-items:center;margin-top:12px;padding:12px;border-radius:14px;background:rgba(34,211,238,.06);border:1px solid rgba(34,211,238,.2)}
+.lv-pair img,.lv-qr-wait{width:150px;height:150px;border-radius:10px;background:#fff;flex:none}
+.lv-qr-wait{display:grid;place-items:center;color:#04222a}
+.lv-pair p{margin:0 0 8px;font-size:14px;line-height:1.45}
+.lv-url a{color:#7fe7f2;word-break:break-all}
+.lv-bbody{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+@media(max-width:860px){.lv-grid{grid-template-columns:1fr}.lv-pair{flex-direction:column;align-items:flex-start}}
 `;
