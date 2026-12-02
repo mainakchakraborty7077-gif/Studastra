@@ -94,7 +94,7 @@ export default function ResultSheet() {
             <p className="rs-sub">{name} · Attempt {attemptNo} · {new Date(a.completed_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
             <div className="rs-main">
               <div className="rs-ring" style={{ ["--p" as string]: pct }}><div><b>{a.score}<small>/{a.total}</small></b><span>{pct}%</span></div></div>
-              <div className="rs-grade"><span>Performance</span><b>{grade}</b><img src={pct >= 60 ? "/astra/cheer.webp" : "/astra/idle.webp"} alt="Astra" /></div>
+              <div className="rs-grade"><span>Performance</span><b>{grade}</b><img src={pct >= 60 ? "/astra/cheer.webp" : "/astra/idle.webp"} alt="Cosmo" /></div>
             </div>
             <div className="rs-stats">
               <div className="good"><span>Correct</span><b>{a.score}</b></div>

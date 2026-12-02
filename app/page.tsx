@@ -34,9 +34,9 @@ export default function Home() {
           <p className="bx-eyebrow bx-fade">Your cosmic study companion</p>
           <ParticleText text="StudAstra" palette={TITLE_COLORS} mode="galaxy" height={170} />
           <div className="lp-cta bx-fade bx-d1">
-            <img src="/astra/talk.webp" alt="Astra, your study buddy" />
+            <img src="/astra/talk.webp" alt="Cosmo, your study buddy" />
             <div>
-              <p>Free tests, lessons and <b>Astra</b>, your AI tutor who explains every doubt.</p>
+              <p>Free tests, lessons and <b>Cosmo</b>, your AI tutor who explains every doubt.</p>
               <Link href={signedIn ? "/dashboard" : "/auth"} className="lp-start">{signedIn ? "Continue studying" : "Start free"} →</Link>
             </div>
           </div>

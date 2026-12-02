@@ -136,7 +136,11 @@ const CHAPTER_ALIASES: Record<ContentClass, Partial<Record<ContentSubject, Recor
       "Binomial Theorem": ["দ্বিপদ উপপাদ্য"],
       "Sequences and Series": ["progression", "শ্রেণি", "প্রগতি"],
       "Straight Lines": ["straight line", "সরলরেখা"],
-      "Conic Sections": ["parabola", "ellipse", "hyperbola", "কনিক", "শঙ্কু"],
+      "Conic Sections": ["conic section", "conics", "কনিক", "শঙ্কু"],
+      Circles: ["circle", "equation of circle", "equation of a circle", "family of circles", "বৃত্ত"],
+      Parabola: ["parabola", "অধিবৃত্ত"],
+      Ellipse: ["ellipse", "উপবৃত্ত"],
+      Hyperbola: ["hyperbola", "পরাবৃত্ত"],
       "Introduction to Three Dimensional Geometry": ["3d geometry", "ত্রিমাত্রিক"],
       "Limits and Derivatives": ["limits", "সীমা"],
       Statistics: ["রাশিবিজ্ঞান"],
@@ -251,6 +255,13 @@ function containsPhrase(haystack: string, phrase: string): boolean {
   return h.includes(" " + p + " ");
 }
 
+function phraseIndex(haystack: string, phrase: string): number {
+  const h = " " + norm(haystack) + " ";
+  const p = norm(phrase);
+  const i = BENGALI_SCRIPT.test(p) ? h.indexOf(p) : h.indexOf(" " + p + " ");
+  return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+}
+
 /** Best syllabus chapter mentioned in any of the texts (longest match wins). */
 export function detectChapter(
   classLevel: ContentClass,
@@ -261,12 +272,16 @@ export function detectChapter(
   const aliases = CHAPTER_ALIASES[classLevel]?.[subject] ?? {};
   for (const text of texts) {
     if (!text) continue;
-    let best: { chapter: string; length: number } | null = null;
+    // The topic named first wins (titles start with their topic: "Circle: tangent as a straight line"),
+    // and a longer, more exact name wins when two start at the same place.
+    let best: { chapter: string; length: number; at: number } | null = null;
     for (const chapter of chapters) {
       const candidates = [chapter, ...(aliases[chapter] ?? [])];
       for (const candidate of candidates) {
-        if (containsPhrase(text, candidate) && (!best || candidate.length > best.length)) {
-          best = { chapter, length: candidate.length };
+        if (!containsPhrase(text, candidate)) continue;
+        const at = phraseIndex(text, candidate);
+        if (!best || at < best.at || (at === best.at && candidate.length > best.length)) {
+          best = { chapter, length: candidate.length, at };
         }
       }
     }
@@ -319,8 +334,13 @@ export function placeVideo(video: {
   chapter: string;
 }): LibraryPlacement & { cleanDescription: string; board?: LibraryBoard } {
   const tag = parseLibraryTag(video.description);
+  const stored = canonicalChapter(video.class_level, video.subject, video.chapter);
+  const fromTitle = detectChapter(video.class_level, video.subject, video.title);
+  // A video titled "Circle ..." but filed under "Straight Lines" belongs in Circles.
+  const titleWins = fromTitle && stored && stored !== BASICS_CHAPTER && fromTitle !== stored && !containsPhrase(video.title, stored);
   const chapter =
-    canonicalChapter(video.class_level, video.subject, video.chapter) ??
+    (titleWins ? fromTitle : null) ??
+    stored ??
     canonicalChapter(video.class_level, video.subject, tag.chapter) ??
     detectChapter(video.class_level, video.subject, video.title, tag.text) ??
     OTHER_CHAPTER;

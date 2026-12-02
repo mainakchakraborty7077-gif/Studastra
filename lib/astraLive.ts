@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * "Speak with Astra": a real-time voice call with Gemini Live, straight from the browser.
+ * "Speak with Cosmo": a real-time voice call with Gemini Live, straight from the browser.
  * The server only hands out a short-lived, single-use token, so the API key never reaches the student.
- * Mic audio goes up as 16 kHz PCM, Astra's voice comes back as 24 kHz PCM,
+ * Mic audio goes up as 16 kHz PCM, Cosmo's voice comes back as 24 kHz PCM,
  * and a shared screen is sent as one JPEG frame per second.
  */
 
@@ -39,6 +39,7 @@ export class AstraLive {
   private sources: AudioBufferSourceNode[] = [];
   private screen: MediaStream | null = null;
   private screenTimer = 0;
+  private screenVideo: HTMLVideoElement | null = null;
   private ready = false;
   private closed = false;
   muted = false;
@@ -49,7 +50,7 @@ export class AstraLive {
     this.h.onState("connecting");
     const r = await fetch("/api/astra-live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || "Astra can't talk right now.");
+    if (!r.ok) throw new Error(j.error || "Cosmo can't talk right now.");
 
     this.mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
     this.outCtx = new AudioContext({ sampleRate: 24000 });
@@ -78,7 +79,7 @@ export class AstraLive {
         this.ready = true;
         this.startMic();
         this.h.onState("listening");
-        this.sendText("Say a short, cheerful hello as Astra and ask what we should study.");
+        this.sendText("Say a short, cheerful hello as Cosmo and ask what we should study.");
         return;
       }
       const sc = m.serverContent as {
@@ -95,7 +96,7 @@ export class AstraLive {
     ws.onerror = () => { if (!this.closed) this.h.onState("error", "Connection problem. Please try again."); };
     ws.onclose = (ev) => {
       if (this.closed) return;
-      this.h.onState(this.ready ? "ended" : "error", this.ready ? undefined : (ev.reason || "Astra couldn't connect."));
+      this.h.onState(this.ready ? "ended" : "error", this.ready ? undefined : (ev.reason || "Cosmo couldn't connect."));
       this.stop();
     };
   }
@@ -156,31 +157,57 @@ export class AstraLive {
 
   get sharing() { return !!this.screen; }
 
-  async shareScreen(onStop: () => void) {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 2 }, audio: false });
+  /** Can this browser share its screen? (Phones usually can't; they can show the camera instead.) */
+  static canShareScreen() {
+    return typeof navigator !== "undefined" && !!navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === "function";
+  }
+
+  /**
+   * Show Cosmo the screen (or, on phones, the back camera pointed at a book or notebook).
+   * Frames go up once a second. The video element sits in the page (invisible) so the browser keeps decoding it
+   * even while the student looks at another tab.
+   */
+  async shareScreen(onStop: () => void, source: "screen" | "camera" = "screen") {
+    const stream = source === "screen"
+      ? await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: false })
+      : await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+    this.stopScreen();
     this.screen = stream;
     const video = document.createElement("video");
-    video.srcObject = stream;
     video.muted = true;
-    await video.play();
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.style.cssText = "position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0;pointer-events:none;z-index:-1";
+    document.body.appendChild(video);
+    this.screenVideo = video;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
     const canvas = document.createElement("canvas");
-    this.screenTimer = window.setInterval(() => {
-      if (!video.videoWidth) return;
+    const grab = () => {
+      if (!video.videoWidth) return false;
       const scale = Math.min(1, 1024 / Math.max(video.videoWidth, video.videoHeight));
       canvas.width = Math.round(video.videoWidth * scale);
       canvas.height = Math.round(video.videoHeight * scale);
       canvas.getContext("2d")?.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const data = canvas.toDataURL("image/jpeg", 0.6).split(",")[1];
+      const data = canvas.toDataURL("image/jpeg", 0.7).split(",")[1];
       this.send({ realtimeInput: { video: { data, mimeType: "image/jpeg" } } });
-    }, 1000);
+      return true;
+    };
+    // Wait for the first real frame, then tell Cosmo to look (so it never says "I can't see anything").
+    for (let i = 0; i < 30 && !grab(); i++) await new Promise((r) => setTimeout(r, 100));
+    this.screenTimer = window.setInterval(grab, 1000);
     stream.getVideoTracks()[0].addEventListener("ended", () => { this.stopScreen(); onStop(); });
-    this.sendText("I'm sharing my screen now. Please look at it and help me.");
+    this.sendText(source === "screen"
+      ? "I'm sharing my screen with you now. Look at it carefully, tell me briefly what you see, and help me with it."
+      : "I'm showing you my book or notebook with the camera now. Read what you see and help me with it.");
   }
 
   stopScreen() {
     window.clearInterval(this.screenTimer);
     this.screen?.getTracks().forEach((t) => t.stop());
     this.screen = null;
+    this.screenVideo?.remove();
+    this.screenVideo = null;
   }
 
   stop() {

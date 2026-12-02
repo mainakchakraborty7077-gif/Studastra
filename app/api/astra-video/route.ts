@@ -6,20 +6,20 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Turns one of Astra's written answers into a short whiteboard lesson:
- * what goes on the board for each scene, and what Astra SAYS while teaching it.
+ * Turns one of Cosmo's written answers into a short whiteboard lesson:
+ * what goes on the board for each scene, and what Cosmo SAYS while teaching it.
  * The spoken part is plain talk in the answer's own language — never code or symbols.
  */
 const MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"];
 
-const PROMPT = `You are Astra, a warm, friendly tutor for Indian school students. Turn the ANSWER below into a short whiteboard video lesson.
+const PROMPT = `You are Cosmo, a warm, friendly tutor for Indian school students. Turn the ANSWER below into a short whiteboard video lesson.
 
-Return JSON only: {"lang": "bn" | "hi" | "en", "scenes": [{"board": string, "say": string, "draw": Shape[]}]}
+Return JSON only: {"lang": "bn" | "hi" | "en", "title": the topic in 1 to 3 short English words (e.g. "Free Fall", "Ohm's Law"), "scenes": [{"board": string, "say": string, "draw": Shape[]}]}
 
 Rules:
 - 3 to 7 scenes, in teaching order: the idea first, then the steps, then the final answer.
 - "board": what is written on the whiteboard for that scene. Short: a heading and at most 4 short lines. Maths in LaTeX between dollar signs ($v=\\\\sqrt{2gh}$). Same language as the answer.
-- "say": what Astra speaks aloud while pointing at the board. Explain like a friendly tutor sitting next to the student, in simple everyday words: why we do the step, not just read the board. 2 to 4 short sentences.
+- "say": what Cosmo speaks aloud while pointing at the board. Explain like a friendly tutor sitting next to the student, in simple everyday words: why we do the step, not just read the board. 2 to 4 short sentences.
   - "say" must be pure spoken words. NO symbols, NO LaTeX, NO dollar signs, NO markdown, NO code, NO emojis. Read maths the way a teacher says it out loud (e.g. "v equals root of two g h", "x squared plus five").
   - Speak in the SAME language as the answer. If the answer is Bangla or Banglish (Bangla written in English letters), lang is "bn" and "say" is written in Bangla script (বাংলা), natural spoken Bangla with common English science words kept as they are. If it is Hindi or Hinglish, lang is "hi" and "say" is in Devanagari. Otherwise lang is "en", simple Indian English.
 - "draw": an animated diagram for that scene, like a teacher drawing on the board (AhaMotion / 3Blue1Brown style). Use it whenever a picture helps: the physical setup (ball, height, forces, rays, circuits), a graph, a geometry figure, a number line, a flow of steps. 2 to 10 shapes, drawn in the order listed. Canvas is 100 wide x 100 tall, (0,0) is top-left. Keep everything inside 5..95. Shapes:
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
     const d = await r.json().catch(() => null);
     const out = d?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text || "").join("") || "";
     try {
-      const j = JSON.parse(out.replace(/^```json\s*|```$/g, "")) as { lang?: string; scenes?: Scene[] };
+      const j = JSON.parse(out.replace(/^```json\s*|```$/g, "")) as { lang?: string; title?: string; scenes?: Scene[] };
       const scenes = (j.scenes || [])
         .filter((s) => s && typeof s.board === "string" && typeof s.say === "string")
         .map((s) => ({ board: s.board.slice(0, 900), draw: Array.isArray(s.draw) ? s.draw.slice(0, 14) : [], say: s.say.replace(/[$\\`*#_{}^]/g, " ").replace(/\s+/g, " ").trim().slice(0, 700) }))
@@ -71,8 +71,9 @@ export async function POST(req: NextRequest) {
       if (!scenes.length) continue;
       if (!/any doubt\??$/i.test(scenes[scenes.length - 1].say)) scenes[scenes.length - 1].say += " Any doubt?";
       const lang = j.lang === "bn" || j.lang === "hi" ? j.lang : "en";
-      return NextResponse.json({ lang, scenes }, { headers: { "Cache-Control": "no-store" } });
+      const title = typeof j.title === "string" ? j.title.replace(/[^\w\s'&+-]/g, "").trim().split(/\s+/).slice(0, 3).join(" ").slice(0, 22) : "";
+      return NextResponse.json({ lang, title, scenes }, { headers: { "Cache-Control": "no-store" } });
     } catch { continue; }
   }
-  return NextResponse.json({ error: "Astra couldn't make the video right now. Try again in a minute." }, { status: 502 });
+  return NextResponse.json({ error: "Cosmo couldn't make the video right now. Try again in a minute." }, { status: 502 });
 }

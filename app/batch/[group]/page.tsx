@@ -9,7 +9,7 @@ import { BATCHES, BATCH_GROUPS, type BatchGroupId } from "@/lib/batches";
 
 export default function BatchGroupPage() {
   const params = useParams<{ group: string }>();
-  const id = (params.group === "cosmo" ? "cosmo" : "vidya") as BatchGroupId;
+  const id = (params.group === "stella" || params.group === "cosmo" ? "stella" : "vidya") as BatchGroupId;
   const g = BATCH_GROUPS[id];
   const batches = BATCHES.filter((b) => b.group === id);
 

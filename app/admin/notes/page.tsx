@@ -1,5 +1,7 @@
 "use client";
 
+import { BATCH_NAME_BY_CLASS } from "@/lib/batches";
+
 import { useEffect, useState, type FormEvent } from "react";
 import AdminShell from "@/components/AdminShell";
 import { createClient } from "@/lib/supabase/client";
@@ -231,7 +233,7 @@ export default function AdminNotesPage() {
           >
             {CLASSES.map((item) => (
               <option key={item} value={item}>
-                Class {item}
+                {BATCH_NAME_BY_CLASS[item]} · Class {item}
               </option>
             ))}
           </select>

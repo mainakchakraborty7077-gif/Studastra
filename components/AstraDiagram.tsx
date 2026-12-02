@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Draws Astra's whiteboard diagram shape by shape, like a teacher drawing live
+ * Draws Cosmo's whiteboard diagram shape by shape, like a teacher drawing live
  * (lines trace themselves, balls move along their path, graphs plot from left to right).
  * Shapes come from the video script; anything malformed is simply skipped.
  */

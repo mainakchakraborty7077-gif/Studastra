@@ -4,7 +4,7 @@ import { currentUser } from "@/lib/server/authUser";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Astra's natural voice for video lessons (Gemini text-to-speech). Returns a WAV data URL. */
+/** Cosmo's natural voice for video lessons (Gemini text-to-speech). Returns a WAV data URL. */
 const TTS_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
 
 function wavFromPcm(pcm: Buffer, rate = 24000) {
@@ -30,7 +30,8 @@ export async function POST(req: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `Read this aloud warmly and clearly, like a friendly young tutor explaining to a student, at a relaxed pace:\n${text}` }] }],
+        // Only the words to speak go to the voice model: any instruction here gets read out loud.
+        contents: [{ parts: [{ text }] }],
         generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } } },
       }),
       signal: AbortSignal.timeout(20_000),

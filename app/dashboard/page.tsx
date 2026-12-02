@@ -10,7 +10,7 @@ import StudyOath from "@/components/StudyOath";
 import { batchById, boardsFor, readSavedBatch } from "@/lib/batches";
 
 function BatchChip() {
-  const [label, setLabel] = useState("Vidya Ekadosh");
+  const [label, setLabel] = useState("Vidya Akadosh");
   useEffect(() => {
     const saved = readSavedBatch();
     const b = batchById(saved?.batch);
@@ -31,7 +31,7 @@ const NAV = [
   { en: "Question Bank", icon: Library },
   { en: "PYQ Zone", icon: Orbit, href: "/dashboard/pyq-zone" },
   { en: "Notes", icon: StickyNote, href: "#space" },
-  { en: "Ask Astra", icon: Sparkles, href: "/dashboard/ask-ai" },
+  { en: "Ask Cosmo", icon: Sparkles, href: "/dashboard/ask-ai" },
   { en: "Quiz", icon: Target },
   { en: "Tests", icon: ClipboardCheck, href: "/dashboard/tests" },
   { en: "Focus Timer", icon: Timer, href: "/dashboard/focus" },
@@ -151,13 +151,13 @@ export default function Dashboard() {
               <h1 className="ds-hello">{hello}, <span>{name || t.student}</span></h1>
               <p className="ds-lead">{stats.streak > 0 ? `${stats.streak} day streak. Keep the flame alive today! 🔥` : "One small step today. Pick where to start 👇"}</p>
             </div>
-            <img className="ds-hero-astra" src="/astra/cheer.webp" alt="Astra" />
+            <img className="ds-hero-astra" src="/astra/cheer.webp" alt="Cosmo" />
           </section>
 
           <section className="ds-today" aria-label="Today's work">
             <Link href="/dashboard/tests" className="ds-big-card t1"><span className="ds-ico"><ClipboardCheck size={26} /></span><b>Take a test</b><small>Real exam screen, instant result sheet</small><em>Start <ArrowRight size={15} /></em></Link>
             <Link href="/dashboard/videos" className="ds-big-card t2"><span className="ds-ico"><Video size={26} /></span><b>Watch a lesson</b><small>Chapter-wise videos in English and Bangla</small><em>Watch <ArrowRight size={15} /></em></Link>
-            <Link href="/dashboard/ask-ai" className="ds-big-card t3"><span className="ds-ico"><Sparkles size={26} /></span><b>Ask Astra</b><small>Stuck on a doubt? Astra explains step by step</small><em>Ask <ArrowRight size={15} /></em></Link>
+            <Link href="/dashboard/ask-ai" className="ds-big-card t3"><span className="ds-ico"><Sparkles size={26} /></span><b>Ask Cosmo</b><small>Stuck on a doubt? Cosmo explains step by step</small><em>Ask <ArrowRight size={15} /></em></Link>
           </section>
 
           <section className="ds-quick" aria-label="More">

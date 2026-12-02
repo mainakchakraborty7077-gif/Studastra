@@ -8,8 +8,8 @@ import {
 } from "@/lib/syllabus";
 
 const CLASSES: { level: ClassLevel; title: string }[] = [
-  { level: "11", title: "Class 11" },
-  { level: "12", title: "Class 12" },
+  { level: "11", title: "Vidya Akadosh · Class 11" },
+  { level: "12", title: "Vidya Aurora · Class 12" },
 ];
 
 const SUBJECTS: Subject[] = [

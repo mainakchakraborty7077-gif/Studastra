@@ -23,7 +23,7 @@ const SECOND_MODEL = "gemini-3.5-flash";
 const FALLBACK_MODEL = "gemini-3.5-flash-lite";
 const USAGE_COOKIE = "sa_ai_usage";
 
-const SYSTEM_PROMPT = `You are Astra, the StudAstra mascot and a warm, patient personal tutor for Indian school students (Class 9 to 12) preparing for boards, JEE, NEET and science olympiads (NSEP, NSEC, NSEA, NSEB, INO).
+const SYSTEM_PROMPT = `You are Cosmo, the StudAstra mascot and a warm, patient personal tutor for Indian school students (Class 9 to 12) preparing for boards, JEE, NEET and science olympiads (NSEP, NSEC, NSEA, NSEB, INO).
 You help with Physics, Chemistry, Mathematics, Biology, logic and puzzles (including chess), and general study help.
 
 How you talk:
@@ -123,10 +123,10 @@ export async function GET() {
 /* ---------- POST: ask a question ---------- */
 export async function POST(req: NextRequest) {
   const { supabase, user, cookieStore } = await getUser();
-  if (!user || !supabase) return json({ error: "Please sign in to use Ask Astra." }, 401);
+  if (!user || !supabase) return json({ error: "Please sign in to use Ask Cosmo." }, 401);
 
   const key = process.env.GEMINI_API_KEY;
-  if (!key) return json({ error: "Ask Astra is coming soon.", code: "disabled" }, 503);
+  if (!key) return json({ error: "Ask Cosmo is coming soon.", code: "disabled" }, 503);
 
   let body: { question?: unknown; history?: unknown; image?: unknown; lang?: unknown; mode?: unknown };
   try { body = await req.json(); } catch { return json({ error: "Bad request." }, 400); }
@@ -198,7 +198,7 @@ export async function POST(req: NextRequest) {
     // give the question back, the student got no answer
     if (usedDb) await supabase.rpc("ai_usage_refund");
     if (result.status === 429) return json({ error: "AI is busy, try again in a minute.", code: "busy" }, 429);
-    console.error("Ask Astra: Gemini error", result.status, result.detail);
+    console.error("Ask Cosmo: Gemini error", result.status, result.detail);
     return json({ error: "The AI couldn't answer right now. Please try again in a moment.", code: "upstream" }, 502);
   }
 

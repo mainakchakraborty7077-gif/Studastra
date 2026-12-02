@@ -14,10 +14,10 @@ import {
 import { BASICS_CHAPTER, placeVideo, syllabusChapters, withLibraryTag, type LibraryBoard, type LibraryLanguage } from "@/lib/learning-library";
 
 const BATCH_OPTIONS: { value: ContentClass | "9" | "10"; label: string; ready: boolean }[] = [
-  { value: "11", label: "Vidya Ekadosh · Class 11", ready: true },
-  { value: "12", label: "Cosmo Twelve · Class 12", ready: true },
-  { value: "9", label: "Vidya Nabam · Class 9 (opens soon)", ready: false },
-  { value: "10", label: "Cosmo Ten · Class 10 (opens soon)", ready: false },
+  { value: "11", label: "Vidya Akadosh · Class 11", ready: true },
+  { value: "12", label: "Vidya Aurora · Class 12", ready: true },
+  { value: "9", label: "Stella Luminara · Class 9 (opens soon)", ready: false },
+  { value: "10", label: "Stella Aestheria · Class 10 (opens soon)", ready: false },
 ];
 const CUSTOM = "__custom__";
 

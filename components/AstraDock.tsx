@@ -7,7 +7,7 @@ import AstraMarkdown from "@/components/AstraMarkdown";
 import { AstraLive, type LiveState } from "@/lib/astraLive";
 
 /**
- * Astra, the StudAstra mascot, lives in the corner of every page.
+ * Cosmo, the StudAstra mascot, lives in the corner of every page.
  * He changes expression like a person (smiles, thinks, talks, gets surprised, cheers),
  * drops a small tip now and then, and opens a text chat or a real voice call.
  * Any page can make him celebrate:  window.dispatchEvent(new CustomEvent("astra:celebrate", { detail: { big: true } }))
@@ -18,7 +18,7 @@ type Mode = "chat" | "test" | "practice";
 type Msg = { role: "user" | "assistant"; text: string; error?: boolean; show?: string };
 
 const TIPS: Record<string, string[]> = {
-  default: ["Stuck on a doubt? Tap me, I'll explain it simply!", "Small daily practice beats one big night. You've got this! 🚀", "Want to talk? Tap me and choose Speak with Astra 🎙️"],
+  default: ["Stuck on a doubt? Tap me, I'll explain it simply!", "Small daily practice beats one big night. You've got this! 🚀", "Want to talk? Tap me and choose Speak with Cosmo 🎙️"],
   test: ["All the best! I'll stay quiet on answers till you submit 🤐", "Read every question twice. Calm mind, better marks!"],
   practice: ["Try it yourself first. I'll give hints if you need them!", "Solve it alone and I'll throw confetti 🎉"],
   videos: ["Pause the video and try the example yourself first!", "Didn't get a step? Ask me, I'll make it simple."],
@@ -39,6 +39,40 @@ export default function AstraDock() {
   const [bubble, setBubble] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<"menu" | "chat" | "voice">("menu");
+
+  // Cosmo can be dragged anywhere on the screen; the spot is remembered.
+  const [pos, setPos] = useState<{ r: number; b: number }>({ r: 14, b: 10 });
+  const drag = useRef<{ x: number; y: number; r: number; b: number; moved: boolean } | null>(null);
+  const justDragged = useRef(false);
+  useEffect(() => {
+    try { const p = JSON.parse(localStorage.getItem("studastra-cosmo-pos") || ""); if (typeof p?.r === "number" && typeof p?.b === "number") setPos(clampPos(p)); } catch { /* default corner */ }
+    const onResize = () => setPos((p) => clampPos(p));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const onPointerDown = (e: React.PointerEvent) => {
+    drag.current = { x: e.clientX, y: e.clientY, r: pos.r, b: pos.b, moved: false };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 6) return;
+    d.moved = true;
+    setPos(clampPos({ r: d.r - dx, b: d.b - dy }));
+  };
+  const onPointerUp = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (d?.moved) {
+      justDragged.current = true;
+      window.setTimeout(() => { justDragged.current = false; }, 50);
+      setPos((p) => { try { localStorage.setItem("studastra-cosmo-pos", JSON.stringify(p)); } catch { /* ignore */ } return p; });
+    }
+  };
+  const onLeft = typeof window !== "undefined" && pos.r > window.innerWidth / 2 - 48;
+  const onTop = typeof window !== "undefined" && pos.b > window.innerHeight / 2 - 48;
   const timers = useRef<number[]>([]);
 
   const say = useCallback((text: string, f: Face = "talk", ms = 5000) => {
@@ -80,7 +114,7 @@ export default function AstraDock() {
     return () => window.removeEventListener("astra:celebrate", onCelebrate);
   }, [say]);
 
-  // Pages can ask Astra something directly (e.g. "Hint from Astra" in practice).
+  // Pages can ask Cosmo something directly (e.g. "Hint from Cosmo" in practice).
   const [pending, setPending] = useState<string | null>(null);
   useEffect(() => {
     const onAsk = (e: Event) => {
@@ -95,20 +129,20 @@ export default function AstraDock() {
   if (hidden) return null;
 
   return (
-    <div className="astra-dock">
+    <div className={`astra-dock ${onLeft ? "left" : ""} ${onTop ? "top" : ""}`} style={dockStyle(pos, onLeft, onTop)}>
       <style>{css}</style>
       {open && (
-        <div className="astra-panel" role="dialog" aria-label="Astra">
+        <div className="astra-panel" role="dialog" aria-label="Cosmo">
           <div className="astra-head">
-            <b>Astra</b><span>{mode === "test" ? "Test mode · hints only" : mode === "practice" ? "Tutor mode" : "Your study buddy"}</span>
+            <b>Cosmo</b><span>{mode === "test" ? "Test mode · hints only" : mode === "practice" ? "Tutor mode" : "Your study buddy"}</span>
             <button type="button" aria-label="Close" onClick={() => { setOpen(false); setPanel("menu"); }}>✕</button>
           </div>
           {panel === "menu" && (
             <div className="astra-menu">
-              <p>Hi! Ami Astra 👋 Ki korbo bolo?</p>
-              <button type="button" onClick={() => setPanel("voice")}>🎙️ Speak with Astra<small>Talk out loud, share your screen</small></button>
-              <button type="button" onClick={() => setPanel("chat")}>💬 Chat with Astra<small>Type a doubt or a question</small></button>
-              {mode !== "test" && <Link href="/dashboard/ask-ai">📚 Open full Ask Astra<small>Photos, saved chats, bigger screen</small></Link>}
+              <p>Hi! Ami Cosmo 👋 Ki korbo bolo?</p>
+              <button type="button" onClick={() => setPanel("voice")}>🎙️ Speak with Cosmo<small>Talk out loud, share your screen</small></button>
+              <button type="button" onClick={() => setPanel("chat")}>💬 Chat with Cosmo<small>Type a doubt or a question</small></button>
+              {mode !== "test" && <Link href="/dashboard/ask-ai">📚 Open full Ask Cosmo<small>Photos, saved chats, bigger screen</small></Link>}
               {mode === "test" && <p className="astra-warn">During a test I won&apos;t tell any answers. I can only explain what a word or idea means.</p>}
             </div>
           )}
@@ -117,13 +151,27 @@ export default function AstraDock() {
         </div>
       )}
       {bubble && !open && <div className="astra-bubble" onClick={() => { setOpen(true); setBubble(null); }}>{bubble}</div>}
-      <button type="button" className={`astra-me face-${face}`} aria-label="Talk to Astra" onClick={() => { setOpen((o) => !o); setBubble(null); setFace(open ? "idle" : "wow"); timers.current.push(window.setTimeout(() => setFace("idle"), 1200)); }}>
+      <button type="button" className={`astra-me face-${face}`} aria-label="Talk to Cosmo (drag to move)" title="Tap to talk · drag to move" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onClick={() => { if (justDragged.current) return; setOpen((o) => !o); setBubble(null); setFace(open ? "idle" : "wow"); timers.current.push(window.setTimeout(() => setFace("idle"), 1200)); }}>
         {(["idle", "think", "talk", "cheer", "wow"] as Face[]).map((f) => (
           <img key={f} src={`/astra/${f}.webp`} alt="" className={f === face ? "on" : ""} draggable={false} />
         ))}
       </button>
     </div>
   );
+}
+
+/** Anchor the dock at Cosmo's corner so the chat panel opens toward the middle of the screen. */
+function dockStyle(p: { r: number; b: number }, left: boolean, top: boolean): React.CSSProperties {
+  if (typeof window === "undefined") return { right: p.r, bottom: p.b };
+  const st: React.CSSProperties = {};
+  if (left) st.left = window.innerWidth - p.r - 96; else st.right = p.r;
+  if (top) st.top = window.innerHeight - p.b - 96; else st.bottom = p.b;
+  return st;
+}
+
+function clampPos(p: { r: number; b: number }) {
+  if (typeof window === "undefined") return p;
+  return { r: Math.min(Math.max(4, p.r), window.innerWidth - 100), b: Math.min(Math.max(4, p.b), window.innerHeight - 100) };
 }
 
 function MiniChat({ mode, setFace, pending, clearPending }: { mode: Mode; setFace: (f: Face) => void; pending: string | null; clearPending: () => void }) {
@@ -169,14 +217,14 @@ function MiniChat({ mode, setFace, pending, clearPending }: { mode: Mode; setFac
         {msgs.map((m, i) => (
           <div key={i} className={`astra-msg ${m.role} ${m.error ? "err" : ""}`}>{m.role === "assistant" ? <AstraMarkdown text={m.text} /> : (m.show ?? m.text)}</div>
         ))}
-        {busy && <div className="astra-msg assistant typing">Astra is thinking<span>…</span></div>}
+        {busy && <div className="astra-msg assistant typing">Cosmo is thinking<span>…</span></div>}
         {last?.role === "assistant" && /Tap Continue/.test(last.text) && !busy && (
           <button type="button" className="astra-cont" onClick={() => void send(undefined, "Continue")}>Continue ➜</button>
         )}
         <div ref={end} />
       </div>
       <form className="astra-input" onSubmit={send}>
-        <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={mode === "test" ? "Ask what a word means…" : "Type your doubt…"} aria-label="Message Astra" />
+        <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={mode === "test" ? "Ask what a word means…" : "Type your doubt…"} aria-label="Message Cosmo" />
         <button disabled={busy || !input.trim()}>➤</button>
       </form>
     </div>
@@ -189,7 +237,7 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
   const [err, setErr] = useState("");
   const [caption, setCaption] = useState("");
   const [muted, setMuted] = useState(false);
-  const [sharing, setSharing] = useState(false);
+  const [sharing, setSharing] = useState<"screen" | "camera" | null>(null);
   const astraLine = useRef("");
 
   const start = useCallback(async () => {
@@ -200,7 +248,7 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
         if (s === "speaking") setFace("talk");
         else if (s === "listening") setFace("idle");
         else if (s === "connecting") setFace("think");
-        if (s === "error") setErr(detail || "Astra couldn't connect.");
+        if (s === "error") setErr(detail || "Cosmo couldn't connect.");
       },
       onCaption: (who, text) => {
         if (who === "astra") { astraLine.current = (astraLine.current + text).slice(-220); setCaption(astraLine.current); }
@@ -212,7 +260,7 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
     catch (e) {
       l.stop();
       setState("error");
-      setErr(e instanceof Error ? (e.name === "NotAllowedError" ? "Please allow the microphone so Astra can hear you." : e.message) : "Astra couldn't connect.");
+      setErr(e instanceof Error ? (e.name === "NotAllowedError" ? "Please allow the microphone so Cosmo can hear you." : e.message) : "Cosmo couldn't connect.");
     }
   }, [mode, setFace]);
 
@@ -224,7 +272,7 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
     <div className="astra-voice">
       {state === "idle" || state === "error" || state === "ended" ? (
         <>
-          <p>Talk to me like a real tutor. You can also share your screen and I&apos;ll explain what&apos;s on it.</p>
+          <p>Talk to me like a real tutor. Share your screen (or show your book with the camera) and I&apos;ll explain what&apos;s on it.</p>
           {mode === "test" && <p className="astra-warn">Test mode: I won&apos;t say any answers.</p>}
           {err && <p className="astra-err">{err}</p>}
           <button type="button" className="astra-call" onClick={() => void start()}>🎙️ {state === "idle" ? "Start talking" : "Call again"}</button>
@@ -232,15 +280,25 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
       ) : (
         <>
           <div className={`astra-wave ${state}`}><i /><i /><i /><i /><i /></div>
-          <p className="astra-state">{state === "connecting" ? "Connecting…" : state === "speaking" ? "Astra is speaking" : muted ? "You're muted" : "Listening… just talk"}</p>
+          <p className="astra-state">{state === "connecting" ? "Connecting…" : state === "speaking" ? "Cosmo is speaking" : muted ? "You're muted" : "Listening… just talk"}</p>
           {caption && <p className="astra-caption">{caption}</p>}
+          {err && <p className="astra-err">{err}</p>}
+          {sharing && <p className="astra-warn">{sharing === "screen" ? "Cosmo tomar screen dekhche 👀" : "Cosmo tomar camera dekhche 👀"}</p>}
           <div className="astra-controls">
             <button type="button" onClick={() => { if (live.current) { live.current.muted = !muted; setMuted(!muted); } }}>{muted ? "🔇 Unmute" : "🎤 Mute"}</button>
-            <button type="button" onClick={async () => {
-              if (!live.current) return;
-              if (sharing) { live.current.stopScreen(); setSharing(false); return; }
-              try { await live.current.shareScreen(() => setSharing(false)); setSharing(true); } catch { /* cancelled */ }
-            }}>{sharing ? "⏹ Stop share" : "🖥️ Share screen"}</button>
+            {(["screen", "camera"] as const).filter((k) => k === "camera" || AstraLive.canShareScreen()).map((k) => (
+              <button key={k} type="button" onClick={async () => {
+                if (!live.current) return;
+                if (sharing === k) { live.current.stopScreen(); setSharing(null); return; }
+                setErr("");
+                try { await live.current.shareScreen(() => setSharing(null), k); setSharing(k); }
+                catch (e) {
+                  const n = e instanceof Error ? e.name : "";
+                  if (n === "NotAllowedError" || n === "AbortError") setErr(k === "screen" ? "Screen share cancel hoyeche. Abar chap dao, tarpor 'Share' / 'Allow' dao." : "Camera er permission dao.");
+                  else setErr(k === "screen" ? "Ei browser e screen share hochhe na. Camera diye dekhao 📷" : "Camera chalu kora gelo na.");
+                }
+              }}>{sharing === k ? "⏹ Stop" : k === "screen" ? "🖥️ Share screen" : "📷 Show with camera"}</button>
+            ))}
             <button type="button" className="astra-end" onClick={end}>End</button>
           </div>
         </>
@@ -250,8 +308,12 @@ function Voice({ mode, setFace, onEnd }: { mode: Mode; setFace: (f: Face) => voi
 }
 
 const css = `
-.astra-dock{position:fixed;right:14px;bottom:10px;z-index:900;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;pointer-events:none}
+.astra-dock{position:fixed;z-index:900;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;pointer-events:none}
 .astra-dock>*{pointer-events:auto}
+.astra-dock.left{align-items:flex-start}
+.astra-dock.top{flex-direction:column-reverse}
+.astra-me{touch-action:none;user-select:none;-webkit-user-select:none}
+.astra-me:active{cursor:grabbing}
 .astra-me{position:relative;width:96px;height:96px;border:0;background:none;padding:0;cursor:pointer;animation:astraFloat 3.6s ease-in-out infinite;filter:drop-shadow(0 8px 18px rgba(124,92,255,.45))}
 .astra-me img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transform:scale(.94);transition:opacity .28s ease,transform .28s ease}
 .astra-me img.on{opacity:1;transform:scale(1)}

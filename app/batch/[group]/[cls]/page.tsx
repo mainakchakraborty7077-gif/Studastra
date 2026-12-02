@@ -8,7 +8,8 @@ import { createClient } from "@/lib/supabase/client";
 import ParticleText from "@/components/ParticleText";
 import GalaxySwirl from "@/components/GalaxySwirl";
 import { batchCss } from "@/components/batchStyles";
-import { BATCH_GROUPS, boardsFor, findBatch, saveBatch, type BoardId } from "@/lib/batches";
+import StarLanding from "@/components/StarLanding";
+import { BATCHES, BATCH_GROUPS, boardsFor, findBatch, saveBatch, type BoardId } from "@/lib/batches";
 
 const SOON = ["#ffffff", "#f2c46d", "#b9a6ff"];
 
@@ -16,11 +17,13 @@ function ClassPageInner() {
   const params = useParams<{ group: string; cls: string }>();
   const search = useSearchParams();
   const router = useRouter();
-  const batch = findBatch(params.group, params.cls) ?? findBatch("vidya", "11")!;
+  const batch = BATCHES.find((b) => b.classLevel === params.cls) ?? findBatch("vidya", "11")!;
   const g = BATCH_GROUPS[batch.group];
   const boards = boardsFor(batch.classLevel);
   const [soon, setSoon] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [landing, setLanding] = useState(false);
+  const goDashboard = useCallback(() => router.push("/dashboard"), [router]);
 
   const enter = useCallback(async (board: BoardId) => {
     setBusy(true);
@@ -32,7 +35,8 @@ function ClassPageInner() {
       return;
     }
     if (batch.live) {
-      router.push("/dashboard");
+      router.prefetch("/dashboard");
+      setLanding(true);
       return;
     }
     setSoon(boards.find((b) => b.id === board)?.name ?? "");
@@ -49,6 +53,7 @@ function ClassPageInner() {
   return (
     <main className="bx-root">
       <style>{batchCss}</style>
+      {landing && <StarLanding onDone={goDashboard} />}
       <GalaxySwirl colors={g.palette} arms={batch.classLevel === "9" || batch.classLevel === "10" ? 2 : 4} count={1400} />
       <div className="bx-in">
         <div className="bx-top">

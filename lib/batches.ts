@@ -1,4 +1,4 @@
-export type BatchGroupId = "vidya" | "cosmo";
+export type BatchGroupId = "stella" | "vidya";
 export type BatchClass = "9" | "10" | "11" | "12";
 export type BoardId = "wb" | "cbse" | "icse";
 
@@ -13,26 +13,32 @@ export type BatchInfo = {
 };
 
 export const BATCH_GROUPS: Record<BatchGroupId, { name: string; classes: BatchClass[]; tagline: string; palette: string[] }> = {
+  stella: {
+    name: "Stella Batch",
+    classes: ["9", "10"],
+    tagline: "Class 9 · Class 10",
+    palette: ["#7ee8ff", "#8b7bff", "#c9a7ff", "#5ad1ff"],
+  },
   vidya: {
     name: "Vidya Batch",
-    classes: ["9", "11"],
-    tagline: "Class 9 · Class 11",
+    classes: ["11", "12"],
+    tagline: "Class 11 · Class 12",
     palette: ["#ffd27a", "#ff9f43", "#ffe8b0", "#ff6b9a"],
-  },
-  cosmo: {
-    name: "Cosmo Batch",
-    classes: ["10", "12"],
-    tagline: "Class 10 · Class 12",
-    palette: ["#7ee8ff", "#8b7bff", "#c9a7ff", "#5ad1ff"],
   },
 };
 
 export const BATCHES: BatchInfo[] = [
-  { id: "vidya-nabam", group: "vidya", classLevel: "9", name: "Vidya Nabam", tagline: "Class 9", live: false },
-  { id: "vidya-ekadosh", group: "vidya", classLevel: "11", name: "Vidya Ekadosh", tagline: "Class 11", live: true },
-  { id: "cosmo-ten", group: "cosmo", classLevel: "10", name: "Cosmo Ten", tagline: "Class 10", live: false },
-  { id: "cosmo-twelve", group: "cosmo", classLevel: "12", name: "Cosmo Twelve", tagline: "Class 12", live: false },
+  { id: "stella-luminara", group: "stella", classLevel: "9", name: "Stella Luminara", tagline: "Class 9", live: false },
+  { id: "stella-aestheria", group: "stella", classLevel: "10", name: "Stella Aestheria", tagline: "Class 10", live: false },
+  { id: "vidya-ekadosh", group: "vidya", classLevel: "11", name: "Vidya Akadosh", tagline: "Class 11", live: true },
+  { id: "vidya-aurora", group: "vidya", classLevel: "12", name: "Vidya Aurora", tagline: "Class 12", live: false },
 ];
+
+/** Batch names by class, for admin screens and labels. */
+export const BATCH_NAME_BY_CLASS: Record<BatchClass, string> = { "9": "Stella Luminara", "10": "Stella Aestheria", "11": "Vidya Akadosh", "12": "Vidya Aurora" };
+
+/** Old batch ids saved in students' browsers before the rename. */
+const LEGACY_IDS: Record<string, string> = { "vidya-nabam": "stella-luminara", "cosmo-ten": "stella-aestheria", "cosmo-twelve": "vidya-aurora" };
 
 export function boardsFor(classLevel: BatchClass): { id: BoardId; name: string; full: string }[] {
   const senior = classLevel === "11" || classLevel === "12";
@@ -48,7 +54,8 @@ export function findBatch(group: string, classLevel: string): BatchInfo | undefi
 }
 
 export function batchById(id: string | null | undefined): BatchInfo | undefined {
-  return BATCHES.find((b) => b.id === id);
+  const real = id && LEGACY_IDS[id] ? LEGACY_IDS[id] : id;
+  return BATCHES.find((b) => b.id === real);
 }
 
 export const BATCH_KEY = "studastra-batch";

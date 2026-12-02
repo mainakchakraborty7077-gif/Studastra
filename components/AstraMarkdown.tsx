@@ -5,7 +5,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 
 /**
- * Safe Markdown + maths renderer for Astra's answers.
+ * Safe Markdown + maths renderer for Cosmo's answers.
  * Maths written as $...$ (inline) or $$...$$ (own line) is drawn properly with KaTeX,
  * so students see x², fractions and roots the way a textbook writes them.
  * No raw HTML from the model is ever injected; only KaTeX's own output.

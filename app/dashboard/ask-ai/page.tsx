@@ -136,7 +136,7 @@ export default function AskAIPage() {
   function saveChat() {
     const msgs = messages.filter(m => !m.error).map(m => ({ role: m.role, text: m.text }));
     if (!msgs.length) return;
-    const first = msgs.find(m => m.role === "user")?.text || "Chat with Astra";
+    const first = msgs.find(m => m.role === "user")?.text || "Chat with Cosmo";
     const chat: SavedChat = { id: String(Date.now()), title: first.slice(0, 60), at: new Date().toLocaleString("en-IN"), messages: msgs };
     const next = [chat, ...readSaved()];
     writeSaved(next); setSaved(next); setNote("Chat saved! Open it any time from Saved chats.");
@@ -144,7 +144,7 @@ export default function AskAIPage() {
   function openSaved(c: SavedChat) { setMessages(c.messages); setShowSaved(false); setNote(""); }
   function deleteSaved(id: string) { const next = readSaved().filter(c => c.id !== id); writeSaved(next); setSaved(next); }
   function downloadChat() {
-    const txt = messages.filter(m => !m.error).map(m => (m.role === "user" ? "You: " : "Astra: ") + m.text).join("\n\n");
+    const txt = messages.filter(m => !m.error).map(m => (m.role === "user" ? "You: " : "Cosmo: ") + m.text).join("\n\n");
     const url = URL.createObjectURL(new Blob([txt], { type: "text/plain" }));
     const a = document.createElement("a"); a.href = url; a.download = "astra-chat.txt"; a.click(); URL.revokeObjectURL(url);
   }
@@ -159,9 +159,9 @@ export default function AskAIPage() {
       <div className="ai-wrap">
         <Link href="/dashboard" className="ai-back">← Back to dashboard</Link>
         <div className="ai-head">
-          <img className="ai-astra" src={busy ? "/astra/think.webp" : messages.length && messages[messages.length - 1].role === "assistant" ? "/astra/talk.webp" : "/astra/idle.webp"} alt="Astra" />
+          <img className="ai-astra" src={busy ? "/astra/think.webp" : messages.length && messages[messages.length - 1].role === "assistant" ? "/astra/talk.webp" : "/astra/idle.webp"} alt="Cosmo" />
           <div>
-            <h1 className="ai-title">Ask Astra</h1>
+            <h1 className="ai-title">Ask Cosmo</h1>
             <p className="ai-sub">Your friendly tutor for Physics, Chemistry, Maths, Biology and puzzles. Ask in English, বাংলা, हिन्दी or Banglish.</p>
           </div>
         </div>
@@ -171,7 +171,7 @@ export default function AskAIPage() {
         {status === "soon" && (
           <section className="ai-card ai-center ai-soon">
             <span className="ai-mark big"><Sparkles size={28} /></span>
-            <h2>Ask Astra is coming soon</h2>
+            <h2>Ask Cosmo is coming soon</h2>
             <p className="ai-k">We're switching on the StudAstra doubt solver. Soon you'll be able to ask any study doubt and get step-by-step answers in English, Bangla or Hindi.</p>
             <Link href="/dashboard" className="ai-go">Back to dashboard</Link>
           </section>
@@ -238,7 +238,7 @@ export default function AskAIPage() {
                   placeholder={left === 0 ? "Daily limit reached. Come back tomorrow!" : "Ask any doubt… (Enter to send, Shift+Enter for a new line)"} disabled={left === 0} aria-label="Your question" />
                 <button className="ai-send" disabled={busy || left === 0 || (!input.trim() && !photo)} aria-label="Send"><Send size={18} /></button>
               </div>
-              <p className="ai-fine">Astra can make mistakes. Double-check important answers with your teacher or textbook.</p>
+              <p className="ai-fine">Cosmo can make mistakes. Double-check important answers with your teacher or textbook.</p>
             </form>
           </>
         )}

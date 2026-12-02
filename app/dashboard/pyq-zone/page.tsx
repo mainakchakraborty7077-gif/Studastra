@@ -18,7 +18,7 @@ type Question = {
 const exams = ["JEE Main", "JEE Advanced"] as const;
 const yearRanges = [1, 5, 10, 15, 20, 25];
 
-/** Tutor-style practice: answer it yourself; Astra cheers (confetti if no help was used). */
+/** Tutor-style practice: answer it yourself; Cosmo cheers (confetti if no help was used). */
 function PracticeBox({ q, helped: revealed }: { q: Question; helped: boolean }) {
   const [pick, setPick] = useState("");
   const [result, setResult] = useState<"" | "right" | "wrong">("");
@@ -44,7 +44,7 @@ function PracticeBox({ q, helped: revealed }: { q: Question; helped: boolean }) 
       {letters ? ["A", "B", "C", "D"].map(l => <button key={l} type="button" className={pick === l ? "on" : ""} onClick={() => { setPick(l); setResult(""); }}>{l}</button>)
         : <input value={pick} onChange={e => { setPick(e.target.value); setResult(""); }} placeholder="Type value" inputMode="decimal" />}
       <button type="button" className="check" disabled={!pick} onClick={check}>Check</button>
-      <button type="button" className="hint" onClick={hint}>💡 Hint from Astra</button>
+      <button type="button" className="hint" onClick={hint}>💡 Hint from Cosmo</button>
       {result === "right" && <em className="right">Sabbash! Correct ✨</em>}
       {result === "wrong" && <em className="wrong">Not yet. Try again, or take a hint!</em>}
     </div>

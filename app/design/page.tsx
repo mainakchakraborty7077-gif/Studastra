@@ -6,7 +6,7 @@ export const metadata = { title: "StudAstra design guide" };
 /** One page that shows how every StudAstra screen should look, so the whole team builds in the same style. */
 const COLORS = [
   { name: "Night sky", v: "#080a1c", use: "Page background, always" },
-  { name: "Astra gold", v: "#f2c46d", use: "THE main action on a screen (one per screen)" },
+  { name: "Cosmo gold", v: "#f2c46d", use: "THE main action on a screen (one per screen)" },
   { name: "Cosmic violet", v: "#7c5cff", use: "Highlights, glows, progress" },
   { name: "Lilac", v: "#b9a6ff", use: "Secondary accents, links" },
   { name: "Star cyan", v: "#5fe3f0", use: "Small details only (icons, tiny tags)" },
@@ -19,7 +19,7 @@ const RULES = [
   ["Same card everywhere", "22px round corners, soft glass background, thin border, gold glow on hover."],
   ["Gentle motion", "Cards fade up when a page opens and lift 3-5px on hover. Stars twinkle slowly. Never flashy."],
   ["Phone first", "Check every new screen at phone size before the computer. Big tap targets, one column."],
-  ["Emoji with care", "One emoji in a heading at most. Astra's face says the feeling better."],
+  ["Emoji with care", "One emoji in a heading at most. Cosmo's face says the feeling better."],
 ];
 
 export default function DesignGuide() {
@@ -57,13 +57,13 @@ export default function DesignGuide() {
         <div className="dg-cards">
           <div className="dg-card dg-demo"><span className="ico">📝</span><b>Take a test</b><small>Hover me: I lift and glow.</small></div>
           <div className="dg-card dg-demo"><span className="ico">🎬</span><b>Watch a lesson</b><small>Same corners, same border.</small></div>
-          <div className="dg-card dg-demo"><span className="ico">✨</span><b>Ask Astra</b><small>Same spacing everywhere.</small></div>
+          <div className="dg-card dg-demo"><span className="ico">✨</span><b>Ask Cosmo</b><small>Same spacing everywhere.</small></div>
         </div>
 
         <h2>Rules</h2>
         <ol className="dg-rules">{RULES.map(([t, d]) => <li key={t} className="dg-card"><b>{t}</b><span>{d}</span></li>)}</ol>
 
-        <h2>Astra&apos;s faces</h2>
+        <h2>Cosmo&apos;s faces</h2>
         <div className="dg-faces">
           {["idle", "think", "talk", "cheer", "wow"].map((f) => <div key={f} className="dg-card"><img src={`/astra/${f}.webp`} alt={f} /><small>{f}</small></div>)}
         </div>
