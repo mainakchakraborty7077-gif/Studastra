@@ -71,7 +71,7 @@ export default function PyqZonePage() {
         const supabase = createClient();
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) { router.replace("/auth"); return; }
-        const indexResponse = await fetch("/pyq-data/index.json");
+        const indexResponse = await fetch("/pyq-data/index.json", { cache: "no-store" });
         if (!indexResponse.ok) throw new Error("The Chemistry PYQ files are not available yet.");
         const index = await indexResponse.json() as { files: string[] };
         const responses = await Promise.all(index.files.map(file => fetch(`/pyq-data/${file}`).then(response => {
