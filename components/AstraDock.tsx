@@ -24,6 +24,33 @@ const TIPS: Record<string, string[]> = {
   videos: ["Pause the video and try the example yourself first!", "Didn't get a step? Ask me, I'll make it simple."],
 };
 
+const HOME_HELLO = "Hi! Rupam and Mainak made me for you. So share your doubts with me 💫";
+// Rotating home-screen lines: study tips, quick facts, and well-known words from real people.
+const HOME_LINES = [
+  "Tip: close the book and recall what you just read. Active recall beats re-reading! 🧠",
+  "Tip: 25 minutes of focus, 5 minutes of rest. Try the Focus Timer ⏱️",
+  "Tip: revise today, again in 3 days, again in a week. Spaced revision makes it stick 📅",
+  "Tip: explain a topic to a friend. If you can teach it, you know it! 🗣️",
+  "Tip: solve past year questions. They show you what the exam really asks 🎯",
+  "Tip: a good night's sleep helps your brain save what you studied 😴",
+  "Mistakes are just steps. Note them down and you won't repeat them ✍️",
+  "Small steps every day add up to big results. Keep going! 🚀",
+  "Fun fact: sunlight takes about 8 minutes 20 seconds to reach Earth ☀️",
+  "Fun fact: 1729 is the smallest number that is a sum of two cubes in two ways — the famous Hardy–Ramanujan number 🔢",
+  "Fun fact: e^(iπ) + 1 = 0 links five of maths' most important numbers ✨",
+  "Fun fact: 1 + 3 + 5 + … (first n odd numbers) always equals n² 📐",
+  "Fun fact: ice floats because water expands when it freezes 🧊",
+  "Fun fact: the DNA in one human cell would stretch about 2 metres if uncoiled 🧬",
+  "\"Imagination is more important than knowledge.\" — Albert Einstein",
+  "\"Life is like riding a bicycle. To keep your balance you must keep moving.\" — Albert Einstein",
+  "\"The first principle is that you must not fool yourself — and you are the easiest person to fool.\" — Richard Feynman",
+  "\"Nothing in life is to be feared, it is only to be understood.\" — Marie Curie",
+  "\"Arise, awake, and stop not till the goal is reached.\" — Swami Vivekananda",
+  "\"Dream, dream, dream. Dreams transform into thoughts and thoughts result in action.\" — A.P.J. Abdul Kalam",
+  "\"Where the mind is without fear and the head is held high…\" — Rabindranath Tagore",
+  "\"If I have seen further it is by standing on the shoulders of Giants.\" — Isaac Newton",
+];
+
 function modeFor(path: string): Mode {
   if (/^\/dashboard\/tests\/[^/]+/.test(path)) return "test";
   if (path.startsWith("/dashboard/pyq-zone") || path.startsWith("/dashboard/practice")) return "practice";
@@ -32,12 +59,15 @@ function modeFor(path: string): Mode {
 
 export default function AstraDock() {
   const path = usePathname() || "/";
-  const hidden = path.startsWith("/auth") || path.startsWith("/admin") || path.startsWith("/dashboard/ask-ai");
+  const hidden = path.startsWith("/auth") || path.startsWith("/admin") || path.startsWith("/dashboard/ask-ai") || path.startsWith("/dashboard/live");
   const mode = modeFor(path);
 
   const [face, setFace] = useState<Face>("idle");
   const [bubble, setBubble] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const openRef = useRef(false);
+  useEffect(() => { openRef.current = open; }, [open]);
+  const helloDone = useRef(false);
   const [panel, setPanel] = useState<"menu" | "chat" | "voice">("menu");
 
   // Cosmo can be dragged anywhere on the screen; the spot is remembered.
@@ -75,27 +105,40 @@ export default function AstraDock() {
   const onTop = typeof window !== "undefined" && pos.b > window.innerHeight / 2 - 48;
   const timers = useRef<number[]>([]);
 
+  const hideTimer = useRef<number | null>(null);
   const say = useCallback((text: string, f: Face = "talk", ms = 5000) => {
     setBubble(text); setFace(f);
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
     const t = window.setTimeout(() => { setBubble(null); setFace("idle"); }, ms);
+    hideTimer.current = t;
     timers.current.push(t);
   }, []);
 
-  // A small tip now and then, like a tutor glancing over.
+  // Home screen: a hello first, then a fresh line every ~9 s. Elsewhere: a small tip now and then.
   useEffect(() => {
     if (hidden) return;
-    const pool = TIPS[mode === "chat" ? (path.includes("videos") ? "videos" : "default") : mode];
-    const first = window.setTimeout(() => say(pool[Math.floor(Math.random() * pool.length)]), 4000);
-    const every = window.setInterval(() => {
-      if (!open) say(pool[Math.floor(Math.random() * pool.length)], Math.random() < 0.3 ? "wow" : "talk");
-    }, 45000);
-    // Natural idle moments: a thinking glance every so often.
+    const home = path === "/dashboard" || path === "/";
     const glance = window.setInterval(() => {
       setFace((f) => (f === "idle" ? "think" : f));
       timers.current.push(window.setTimeout(() => setFace((f) => (f === "think" ? "idle" : f)), 1800));
     }, 17000);
+    if (home) {
+      let i = Math.floor(Math.random() * HOME_LINES.length);
+      const first = window.setTimeout(() => { if (!openRef.current && !helloDone.current) { helloDone.current = true; say(HOME_HELLO, "wow", 8000); } }, 1500);
+      const every = window.setInterval(() => {
+        if (openRef.current) return;
+        i = (i + 1) % HOME_LINES.length;
+        say(HOME_LINES[i], Math.random() < 0.25 ? "cheer" : "talk", 8000);
+      }, 9000);
+      return () => { window.clearTimeout(first); window.clearInterval(every); window.clearInterval(glance); };
+    }
+    const pool = TIPS[mode === "chat" ? (path.includes("videos") ? "videos" : "default") : mode];
+    const first = window.setTimeout(() => say(pool[Math.floor(Math.random() * pool.length)]), 4000);
+    const every = window.setInterval(() => {
+      if (!openRef.current) say(pool[Math.floor(Math.random() * pool.length)], Math.random() < 0.3 ? "wow" : "talk");
+    }, 45000);
     return () => { window.clearTimeout(first); window.clearInterval(every); window.clearInterval(glance); };
-  }, [path, mode, hidden, open, say]);
+  }, [path, mode, hidden, say]);
 
   useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
 

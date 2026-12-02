@@ -2,11 +2,12 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, BookOpen, ClipboardCheck, FileText, Flame, LayoutDashboard, Library, ListChecks, Plus, Search, Settings, ShieldCheck, Sparkles, StickyNote, Target, Timer, Trash2, Video, TrendingUp, Orbit } from "lucide-react";
+import { ArrowRight, BookOpen, ClipboardCheck, FileText, Flame, LayoutDashboard, Library, ListChecks, Plus, Search, Settings, ShieldCheck, Sparkles, StickyNote, Target, Timer, Trash2, Video, TrendingUp, Orbit, Radio } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import ProfileMenu from "@/components/ProfileMenu";
 import TwinkleStars from "@/components/TwinkleStars";
 import StudyOath from "@/components/StudyOath";
+import LiveNowBanner from "@/components/LiveNowBanner";
 import { batchById, boardsFor, readSavedBatch } from "@/lib/batches";
 
 function BatchChip() {
@@ -26,6 +27,7 @@ const NAV = [
   { en: "Dashboard", icon: LayoutDashboard, href: "/dashboard" },
   { en: "Syllabus", icon: BookOpen, href: "/dashboard/syllabus" },
   { en: "Videos", icon: Video, href: "/dashboard/videos" },
+  { en: "Live Class", icon: Radio, href: "/dashboard/live" },
   { en: "Class Notes", icon: FileText, href: "/dashboard/notes" },
   { en: "DPP", icon: ListChecks },
   { en: "Question Bank", icon: Library },
@@ -145,6 +147,7 @@ export default function Dashboard() {
         </header>
 
         <main className="ds-page">
+          <LiveNowBanner />
           <section className="ds-hero">
             <div className="ds-hero-text">
               <p className="ds-eyebrow">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</p>

@@ -1,0 +1,542 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import AdminShell from "@/components/AdminShell";
+import { createClient } from "@/lib/supabase/client";
+import { EDU, LOBBY, Peer, mediaError, newId, readMembers, roomTopic, type ChatMsg, type LiveInfo, type Member, type Signal } from "@/lib/liveClass";
+
+type Source = "camera" | "screen" | "both";
+type Video = { track: MediaStreamTrack; stop: () => void; label: string };
+type StudentPeer = { peer: Peer; video: RTCRtpSender; guestA: RTCRtpSender; guestV: RTCRtpSender };
+type Hand = { id: string; name: string; at: number };
+type Speaker = { id: string; name: string; stream: MediaStream; cam: boolean };
+
+export default function LiveClassAdminPage() {
+  return (
+    <AdminShell title="Live Class" subtitle="Teach live with your camera, screen, or both. Students on the dashboard see a Join button while you are live.">
+      <Studio />
+    </AdminShell>
+  );
+}
+
+function Studio() {
+  const [title, setTitle] = useState("");
+  const [educator, setEducator] = useState("");
+  const [source, setSource] = useState<Source>("camera");
+  const [cams, setCams] = useState<MediaDeviceInfo[]>([]);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [camId, setCamId] = useState("");
+  const [micId, setMicId] = useState("");
+  const [live, setLive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [students, setStudents] = useState<Member[]>([]);
+  const [chat, setChat] = useState<ChatMsg[]>([]);
+  const [text, setText] = useState("");
+  const [hands, setHands] = useState<Hand[]>([]);
+  const [speaker, setSpeaker] = useState<Speaker | null>(null);
+  const [connected, setConnected] = useState(0);
+  const [hasMedia, setHasMedia] = useState(false);
+
+  const preview = useRef<HTMLVideoElement>(null);
+  const speakerVideo = useRef<HTMLVideoElement>(null);
+  const chatEnd = useRef<HTMLDivElement>(null);
+
+  // Media: one video track (camera / screen / composed) and one mixed audio track (mic + screen audio).
+  const video = useRef<Video | null>(null);
+  const audio = useRef<{ ctx: AudioContext; dest: MediaStreamAudioDestinationNode; track: MediaStreamTrack; mic?: { stream: MediaStream; node: MediaStreamAudioSourceNode }; sys?: { node: MediaStreamAudioSourceNode; track: MediaStreamTrack } } | null>(null);
+  const mainStream = useRef<MediaStream | null>(null);
+  const guestStream = useRef<MediaStream | null>(null);
+
+  // Realtime + peers.
+  const room = useRef<RealtimeChannel | null>(null);
+  const lobby = useRef<RealtimeChannel | null>(null);
+  const roomId = useRef("");
+  const peers = useRef(new Map<string, StudentPeer>());
+  const talk = useRef<{ id: string; peer: Peer } | null>(null);
+  const speakerRef = useRef<Speaker | null>(null);
+  useEffect(() => { speakerRef.current = speaker; }, [speaker]);
+
+  // ---------- devices ----------
+  const listDevices = useCallback(async () => {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const v = all.filter((d) => d.kind === "videoinput");
+      const a = all.filter((d) => d.kind === "audioinput");
+      setCams(v); setMics(a);
+      setCamId((c) => c || v[0]?.deviceId || "");
+      setMicId((m) => m || a[0]?.deviceId || "");
+    } catch { /* not supported */ }
+  }, []);
+
+  useEffect(() => {
+    if (!navigator.mediaDevices) { setMsg("This browser does not support live video. Use the latest Chrome or Edge."); return; }
+    void listDevices();
+    const onChange = () => void listDevices();
+    navigator.mediaDevices.addEventListener("devicechange", onChange);
+    return () => navigator.mediaDevices.removeEventListener("devicechange", onChange);
+  }, [listDevices]);
+
+  useEffect(() => {
+    void createClient().auth.getUser().then(async ({ data: { user } }) => {
+      if (!user) return;
+      const s = createClient();
+      const { data } = await s.from("profiles").select("full_name").eq("id", user.id).maybeSingle();
+      setEducator((e) => e || (data?.full_name as string | undefined)?.trim() || (user.email || "").split("@")[0]);
+    });
+  }, []);
+
+  async function allowDevices() {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      s.getTracks().forEach((t) => t.stop());
+      await listDevices();
+      setMsg("");
+    } catch (e) { setMsg(mediaError(e)); }
+  }
+
+  // ---------- media building ----------
+  async function openCamera(id: string) {
+    const s = await navigator.mediaDevices.getUserMedia({ video: id ? { deviceId: { exact: id }, width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 1280 }, height: { ideal: 720 } } });
+    return s.getVideoTracks()[0];
+  }
+
+  async function openScreen() {
+    const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: true });
+    return { video: s.getVideoTracks()[0], audio: s.getAudioTracks()[0] as MediaStreamTrack | undefined };
+  }
+
+  function ensureAudio() {
+    if (audio.current) return audio.current;
+    const ctx = new AudioContext();
+    const dest = ctx.createMediaStreamDestination();
+    audio.current = { ctx, dest, track: dest.stream.getAudioTracks()[0] };
+    return audio.current;
+  }
+
+  async function setMic(id: string) {
+    const a = ensureAudio();
+    void a.ctx.resume();
+    const s = await navigator.mediaDevices.getUserMedia({ audio: id ? { deviceId: { exact: id }, echoCancellation: true, noiseSuppression: true } : { echoCancellation: true, noiseSuppression: true } });
+    const node = a.ctx.createMediaStreamSource(s);
+    node.connect(a.dest);
+    if (a.mic) { a.mic.node.disconnect(); a.mic.stream.getTracks().forEach((t) => t.stop()); }
+    a.mic = { stream: s, node };
+  }
+
+  function setSystemAudio(track?: MediaStreamTrack) {
+    const a = ensureAudio();
+    if (a.sys) { a.sys.node.disconnect(); a.sys.track.stop(); a.sys = undefined; }
+    if (track) {
+      const node = a.ctx.createMediaStreamSource(new MediaStream([track]));
+      node.connect(a.dest);
+      a.sys = { node, track };
+    }
+  }
+
+  /** Screen with the camera in a small picture-in-picture corner, drawn onto a canvas. */
+  function compose(screen: MediaStreamTrack, cam: MediaStreamTrack): Video {
+    const mk = (t: MediaStreamTrack) => { const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.srcObject = new MediaStream([t]); void v.play(); return v; };
+    const sv = mk(screen), cv = mk(cam);
+    const canvas = document.createElement("canvas");
+    canvas.width = 1280; canvas.height = 720;
+    const g = canvas.getContext("2d")!;
+    const draw = () => {
+      g.fillStyle = "#05070f"; g.fillRect(0, 0, 1280, 720);
+      if (sv.videoWidth) {
+        const k = Math.min(1280 / sv.videoWidth, 720 / sv.videoHeight);
+        const w = sv.videoWidth * k, h = sv.videoHeight * k;
+        g.drawImage(sv, (1280 - w) / 2, (720 - h) / 2, w, h);
+      }
+      if (cv.videoWidth) {
+        const w = 300, h = (300 * cv.videoHeight) / cv.videoWidth;
+        const x = 1280 - w - 20, y = 720 - h - 20;
+        g.fillStyle = "#f2c46d"; g.fillRect(x - 3, y - 3, w + 6, h + 6);
+        g.drawImage(cv, x, y, w, h);
+      }
+    };
+    // A worker timer keeps drawing even when this tab is in the background (rAF would pause).
+    const url = URL.createObjectURL(new Blob(["setInterval(function(){postMessage(0)},33)"], { type: "text/javascript" }));
+    const worker = new Worker(url);
+    worker.onmessage = draw;
+    const out = canvas.captureStream(30).getVideoTracks()[0];
+    return { track: out, label: "Screen + camera", stop: () => { worker.terminate(); URL.revokeObjectURL(url); screen.stop(); cam.stop(); out.stop(); sv.srcObject = null; cv.srcObject = null; } };
+  }
+
+  async function buildVideo(src: Source, cam: string): Promise<Video> {
+    if (src === "camera") {
+      setSystemAudio(undefined);
+      const t = await openCamera(cam);
+      return { track: t, label: "Camera", stop: () => t.stop() };
+    }
+    const scr = await openScreen();
+    setSystemAudio(scr.audio);
+    if (src === "screen") return { track: scr.video, label: "Screen", stop: () => scr.video.stop() };
+    try {
+      const c = await openCamera(cam);
+      return compose(scr.video, c);
+    } catch (e) { scr.video.stop(); throw e; }
+  }
+
+  function switchVideo(v: Video) {
+    const old = video.current;
+    video.current = v;
+    for (const p of peers.current.values()) void p.video.replaceTrack(v.track).catch(() => {});
+    if (preview.current) { preview.current.srcObject = new MediaStream([v.track]); void preview.current.play().catch(() => {}); }
+    // Screen share stopped from the browser's own "Stop sharing" bar.
+    v.track.onended = () => { if (video.current === v) setMsg("Screen sharing stopped. Pick a video source to continue."); };
+    old?.stop();
+    setHasMedia(true);
+  }
+
+  async function applySource(nextSource: Source, nextCam: string) {
+    setBusy(true); setMsg("");
+    try { switchVideo(await buildVideo(nextSource, nextCam)); }
+    catch (e) { setMsg(mediaError(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function applyMic(id: string) {
+    try { await setMic(id); } catch (e) { setMsg(mediaError(e)); }
+  }
+
+  async function prepare() {
+    if (!video.current) await applySource(source, camId);
+    if (!audio.current?.mic) await applyMic(micId);
+    void listDevices();
+    return !!video.current;
+  }
+
+  // ---------- peers ----------
+  const send = useCallback((event: string, payload: Record<string, unknown>) => {
+    void room.current?.send({ type: "broadcast", event, payload });
+  }, []);
+
+  const closeStudent = useCallback((id: string) => {
+    const p = peers.current.get(id);
+    if (p) { p.peer.close(); peers.current.delete(id); }
+    setConnected(peers.current.size);
+  }, []);
+
+  async function connectStudent(id: string) {
+    closeStudent(id);
+    const v = video.current, a = audio.current;
+    if (!v || !a || !mainStream.current || !guestStream.current) return;
+    const peer = new Peer();
+    const pc = peer.pc;
+    const tv = pc.addTransceiver(v.track, { direction: "sendonly", streams: [mainStream.current] });
+    pc.addTransceiver(a.track, { direction: "sendonly", streams: [mainStream.current] });
+    const ga = pc.addTransceiver("audio", { direction: "sendonly", streams: [guestStream.current] });
+    const gv = pc.addTransceiver("video", { direction: "sendonly", streams: [guestStream.current] });
+    const sp = speakerRef.current;
+    if (sp && sp.id !== id) {
+      const at = sp.stream.getAudioTracks()[0], vt = sp.stream.getVideoTracks()[0];
+      if (at) void ga.sender.replaceTrack(at);
+      if (vt) void gv.sender.replaceTrack(vt);
+    }
+    peers.current.set(id, { peer, video: tv.sender, guestA: ga.sender, guestV: gv.sender });
+    pc.onicecandidate = (e) => { if (e.candidate) send("signal", { from: EDU, to: id, conn: "main", kind: "ice", cand: e.candidate.toJSON() }); };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") { if (peers.current.get(id)?.peer === peer) closeStudent(id); }
+      setConnected([...peers.current.values()].filter((x) => x.peer.pc.connectionState === "connected").length);
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    send("signal", { from: EDU, to: id, conn: "main", kind: "offer", sdp: pc.localDescription?.toJSON() ?? offer, meta: { main: mainStream.current.id, guest: guestStream.current.id } });
+  }
+
+  function forwardSpeaker(sp: Speaker | null) {
+    const at = sp?.stream.getAudioTracks()[0] ?? null;
+    const vt = sp?.stream.getVideoTracks()[0] ?? null;
+    for (const [id, p] of peers.current) {
+      const mine = sp && id === sp.id;
+      void p.guestA.replaceTrack(mine ? null : at).catch(() => {});
+      void p.guestV.replaceTrack(mine ? null : vt).catch(() => {});
+    }
+  }
+
+  async function onTalkOffer(sig: Signal) {
+    talk.current?.peer.close();
+    const peer = new Peer();
+    const pc = peer.pc;
+    talk.current = { id: sig.from, peer };
+    const stream = new MediaStream();
+    const name = hands.find((h) => h.id === sig.from)?.name || students.find((s) => s.id === sig.from)?.name || "Student";
+    pc.ontrack = (e) => {
+      stream.addTrack(e.track);
+      const sp: Speaker = { id: sig.from, name: speakerRef.current?.id === sig.from ? speakerRef.current.name : name, stream, cam: stream.getVideoTracks().length > 0 };
+      setSpeaker(sp); speakerRef.current = sp;
+      forwardSpeaker(sp);
+      send("speaker", { id: sp.id, name: sp.name, cam: sp.cam });
+    };
+    pc.onicecandidate = (e) => { if (e.candidate) send("signal", { from: EDU, to: sig.from, conn: "talk", kind: "ice", cand: e.candidate.toJSON() }); };
+    pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") endTurn(sig.from); };
+    await peer.setRemote(sig.sdp!);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    send("signal", { from: EDU, to: sig.from, conn: "talk", kind: "answer", sdp: pc.localDescription?.toJSON() ?? answer });
+  }
+
+  function endTurn(id?: string) {
+    const cur = talk.current;
+    if (id && cur && cur.id !== id) return;
+    cur?.peer.close();
+    talk.current = null;
+    forwardSpeaker(null);
+    if (cur) send("end-turn", { to: cur.id });
+    else if (speakerRef.current) send("end-turn", { to: speakerRef.current.id });
+    setSpeaker(null); speakerRef.current = null;
+    send("speaker", { id: null });
+  }
+
+  // Handlers read the latest state through refs so the channel subscription never goes stale.
+  const handlers = useRef<{ onSignal: (s: Signal) => void; onHello: (id: string) => void }>({ onSignal: () => {}, onHello: () => {} });
+  handlers.current.onHello = (id) => { void connectStudent(id); if (speakerRef.current) send("speaker", { id: speakerRef.current.id, name: speakerRef.current.name, cam: speakerRef.current.cam }); };
+  handlers.current.onSignal = (sig) => {
+    if (sig.to !== EDU) return;
+    if (sig.conn === "main") {
+      const p = peers.current.get(sig.from);
+      if (!p) return;
+      if (sig.kind === "answer" && sig.sdp) void p.peer.setRemote(sig.sdp).catch(() => {});
+      if (sig.kind === "ice" && sig.cand) void p.peer.addIce(sig.cand);
+    } else {
+      if (sig.kind === "offer" && sig.sdp && speakerRef.current?.id === sig.from) void onTalkOffer(sig);
+      if (sig.kind === "ice" && sig.cand && talk.current?.id === sig.from) void talk.current.peer.addIce(sig.cand);
+    }
+  };
+
+  // ---------- start / end ----------
+  async function start(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim() || !educator.trim()) { setMsg("Enter the class name and educator name."); return; }
+    setBusy(true);
+    const ok = await prepare();
+    if (!ok) { setBusy(false); return; }
+    const s = createClient();
+    const id = newId();
+    roomId.current = id;
+    mainStream.current = new MediaStream();
+    guestStream.current = new MediaStream();
+    const info: LiveInfo = { room: id, title: title.trim(), educator: educator.trim(), started_at: new Date().toISOString() };
+
+    const ch = s.channel(roomTopic(id), { config: { broadcast: { self: false }, presence: { key: EDU } } });
+    ch.on("broadcast", { event: "signal" }, ({ payload }) => handlers.current.onSignal(payload as Signal))
+      .on("broadcast", { event: "hello" }, ({ payload }) => { const p = payload as { from?: string }; if (p.from) handlers.current.onHello(p.from); })
+      .on("broadcast", { event: "chat" }, ({ payload }) => setChat((c) => [...c, payload as ChatMsg].slice(-200)))
+      .on("broadcast", { event: "hand" }, ({ payload }) => {
+        const p = payload as { from: string; name: string };
+        setHands((h) => (h.some((x) => x.id === p.from) ? h : [...h, { id: p.from, name: p.name, at: Date.now() }]));
+      })
+      .on("broadcast", { event: "lower-hand" }, ({ payload }) => setHands((h) => h.filter((x) => x.id !== (payload as { from: string }).from)))
+      .on("broadcast", { event: "turn-ended" }, ({ payload }) => endTurn((payload as { from: string }).from))
+      .on("presence", { event: "sync" }, () => {
+        const m = readMembers(ch.presenceState()).filter((x) => x.role === "student");
+        setStudents(m);
+        const ids = new Set(m.map((x) => x.id));
+        for (const id2 of [...peers.current.keys()]) if (!ids.has(id2)) closeStudent(id2);
+        if (talk.current && !ids.has(talk.current.id)) endTurn(talk.current.id);
+        setHands((h) => h.filter((x) => ids.has(x.id)));
+      })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          void ch.track({ id: EDU, name: info.educator, role: "educator" });
+          send("educator-ready", { room: id });
+        }
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") setMsg("Live connection is unstable. Retrying…");
+      });
+    room.current = ch;
+
+    const lb = s.channel(LOBBY, { config: { presence: { key: id } } });
+    lb.subscribe((status) => { if (status === "SUBSCRIBED") void lb.track(info); });
+    lobby.current = lb;
+
+    setLive(true); setBusy(false); setMsg(""); setChat([]); setHands([]);
+  }
+
+  const stopAll = useCallback(() => {
+    for (const p of peers.current.values()) p.peer.close();
+    peers.current.clear();
+    talk.current?.peer.close(); talk.current = null;
+    const s = createClient();
+    if (lobby.current) { void lobby.current.untrack(); void s.removeChannel(lobby.current); lobby.current = null; }
+    if (room.current) { void s.removeChannel(room.current); room.current = null; }
+    video.current?.stop(); video.current = null;
+    const a = audio.current;
+    if (a) { a.mic?.stream.getTracks().forEach((t) => t.stop()); a.sys?.track.stop(); a.track.stop(); void a.ctx.close(); audio.current = null; }
+  }, []);
+
+  function end() {
+    if (!confirm("End the class for everyone?")) return;
+    send("ended", { room: roomId.current });
+    window.setTimeout(() => {
+      stopAll();
+      setLive(false); setStudents([]); setSpeaker(null); setHands([]); setConnected(0); setHasMedia(false);
+      if (preview.current) preview.current.srcObject = null;
+      setMsg("Class ended.");
+    }, 300);
+  }
+
+  useEffect(() => () => stopAll(), [stopAll]);
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (live) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [live]);
+
+  useEffect(() => {
+    if (speakerVideo.current) { speakerVideo.current.srcObject = speaker?.stream ?? null; if (speaker) void speakerVideo.current.play().catch(() => {}); }
+  }, [speaker]);
+  useEffect(() => { chatEnd.current?.scrollIntoView({ block: "nearest" }); }, [chat]);
+
+  function allow(h: Hand) {
+    if (talk.current || speakerRef.current) endTurn();
+    setHands((x) => x.filter((y) => y.id !== h.id));
+    const sp: Speaker = { id: h.id, name: h.name, stream: new MediaStream(), cam: false };
+    speakerRef.current = sp; setSpeaker(sp);
+    send("allow", { to: h.id });
+  }
+  function decline(h: Hand) {
+    setHands((x) => x.filter((y) => y.id !== h.id));
+    send("declined", { to: h.id });
+  }
+
+  function sendChat(e: FormEvent) {
+    e.preventDefault();
+    const t = text.trim();
+    if (!t || !live) return;
+    const m: ChatMsg = { id: newId(), from: EDU, name: educator.trim() || "Educator", text: t.slice(0, 500), at: Date.now(), role: "educator" };
+    send("chat", m);
+    setChat((c) => [...c, m].slice(-200));
+    setText("");
+  }
+
+  const toast = hands[0];
+
+  return (
+    <div className="lv">
+      <style>{css}</style>
+      {msg && <p className="ad-msg" role="status">{msg}</p>}
+
+      <div className="ad-card">
+        <form onSubmit={start} className="ad-form">
+          <div><label htmlFor="lv-title">Class name</label><input id="lv-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={120} placeholder="e.g. Rotational Motion — Part 2" disabled={live} required /></div>
+          <div><label htmlFor="lv-edu">Educator name</label><input id="lv-edu" value={educator} onChange={(e) => setEducator(e.target.value)} maxLength={80} placeholder="Your name" disabled={live} required /></div>
+          <div>
+            <label htmlFor="lv-src">Video source</label>
+            <select id="lv-src" value={source} disabled={busy} onChange={(e) => { const v = e.target.value as Source; setSource(v); if (live || hasMedia) void applySource(v, camId); }}>
+              <option value="camera">Camera</option>
+              <option value="screen">Screen share</option>
+              <option value="both">Screen + camera (picture-in-picture)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="lv-cam">Camera</label>
+            <select id="lv-cam" value={camId} disabled={busy || source === "screen"} onChange={(e) => { setCamId(e.target.value); if (live || hasMedia) void applySource(source, e.target.value); }}>
+              {cams.length === 0 && <option value="">Default camera</option>}
+              {cams.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="lv-mic">Microphone</label>
+            <select id="lv-mic" value={micId} disabled={busy} onChange={(e) => { setMicId(e.target.value); if (live || hasMedia) void applyMic(e.target.value); }}>
+              {mics.length === 0 && <option value="">Default microphone</option>}
+              {mics.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}
+            </select>
+          </div>
+          <div className="lv-hint">
+            {cams.some((c) => !c.label) || cams.length === 0
+              ? <button type="button" className="ad-ghost" onClick={() => void allowDevices()}>Allow camera &amp; mic to see device names</button>
+              : <span>USB webcams, phone-as-webcam apps, document cameras and OBS Virtual Camera all show up in the camera list.</span>}
+          </div>
+          <div className="full lv-actions">
+            {!live && <button type="button" className="ad-ghost" disabled={busy} onClick={() => void prepare()}>Preview</button>}
+            {!live && <button className="ad-btn" disabled={busy}>{busy ? "Starting…" : "🔴 Start Class"}</button>}
+            {live && <button type="button" className="ad-btn lv-end" onClick={end}>End Class</button>}
+            {live && <span className="lv-live">● LIVE · {students.length} joined · {connected} watching</span>}
+          </div>
+        </form>
+      </div>
+
+      <div className="lv-grid">
+        <div className="ad-card lv-stage">
+          <video ref={preview} className="lv-video" muted playsInline autoPlay />
+          {!hasMedia && <div className="lv-empty">Your preview appears here</div>}
+          {speaker && (
+            <div className="lv-speaker">
+              <video ref={speakerVideo} playsInline autoPlay className={speaker.cam ? "" : "lv-hide"} />
+              <div className="lv-speaker-bar"><span>🎙️ {speaker.name} is speaking</span><button type="button" className="ad-ghost" onClick={() => endTurn()}>End turn</button></div>
+            </div>
+          )}
+        </div>
+
+        <div className="lv-side">
+          <div className="ad-card">
+            <h3 className="lv-h">Doubts queue {hands.length > 0 && <em>{hands.length}</em>}</h3>
+            {hands.length === 0 ? <p className="ad-meta">No raised hands.</p> : hands.map((h) => (
+              <div key={h.id} className="lv-row"><span>✋ {h.name}</span><span><button type="button" className="ad-ghost lv-ok" onClick={() => allow(h)}>Allow</button> <button type="button" className="ad-ghost" onClick={() => decline(h)}>Decline</button></span></div>
+            ))}
+          </div>
+          <div className="ad-card">
+            <h3 className="lv-h">Students {students.length > 0 && <em>{students.length}</em>}</h3>
+            {students.length === 0 ? <p className="ad-meta">{live ? "Waiting for students to join…" : "Start the class to see who joins."}</p> : (
+              <ul className="lv-list">{students.map((s) => <li key={s.id}>{s.name}{speaker?.id === s.id ? " 🎙️" : ""}</li>)}</ul>
+            )}
+          </div>
+          <div className="ad-card lv-chat">
+            <h3 className="lv-h">Chat</h3>
+            <div className="lv-msgs">
+              {chat.length === 0 && <p className="ad-meta">Messages from the class appear here.</p>}
+              {chat.map((m) => <p key={m.id} className={m.role === "educator" ? "me" : ""}><b>{m.name}</b> {m.text}</p>)}
+              <div ref={chatEnd} />
+            </div>
+            <form onSubmit={sendChat} className="lv-send"><input value={text} onChange={(e) => setText(e.target.value)} placeholder={live ? "Message the class" : "Start the class to chat"} disabled={!live} maxLength={500} /><button className="ad-btn" disabled={!live}>Send</button></form>
+          </div>
+        </div>
+      </div>
+
+      {toast && (
+        <div className="lv-toast" role="alertdialog" aria-label="Raised hand">
+          <p><b>{toast.name}</b> wants to say something</p>
+          <div><button type="button" className="ad-btn" onClick={() => allow(toast)}>Allow</button><button type="button" className="ad-ghost" onClick={() => decline(toast)}>Decline</button></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const css = `
+.lv{display:flex;flex-direction:column;gap:16px}
+.lv-hint{display:flex;align-items:flex-end;font-size:13px;color:rgba(232,241,245,.6);line-height:1.45}
+.lv-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.lv-end{background:#f43f5e;color:#fff}
+.lv-live{font-size:14px;color:#fda4af;font-weight:600}
+.lv-grid{display:grid;grid-template-columns:1.7fr 1fr;gap:16px;align-items:start}
+.lv-stage{position:relative;padding:10px;overflow:hidden}
+.lv-video{display:block;width:100%;aspect-ratio:16/9;background:#05070f;border-radius:14px;object-fit:contain}
+.lv-empty{position:absolute;inset:10px;display:grid;place-items:center;color:rgba(232,241,245,.45);font-size:14px;pointer-events:none}
+.lv-speaker{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.lv-speaker video{width:220px;aspect-ratio:4/3;background:#05070f;border-radius:12px;object-fit:cover;border:2px solid #22d3ee}
+.lv-speaker video.lv-hide{width:0;height:0;border:0;position:absolute}
+.lv-speaker-bar{display:flex;align-items:center;gap:12px;font-size:14px;color:#7fe7f2}
+.lv-side{display:flex;flex-direction:column;gap:16px}
+.lv-side .ad-card{padding:16px}
+.lv-h{margin:0 0 10px;font-size:16px;display:flex;align-items:center;gap:8px}
+.lv-h em{font-style:normal;font-size:12px;padding:1px 8px;border-radius:99px;background:rgba(34,211,238,.15);color:#7fe7f2}
+.lv-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid rgba(255,255,255,.07);font-size:14px}
+.lv-ok{border-color:rgba(34,211,238,.5);color:#7fe7f2}
+.lv-list{margin:0;padding-left:18px;font-size:14px;line-height:1.7;max-height:180px;overflow:auto}
+.lv-msgs{height:240px;overflow:auto;display:flex;flex-direction:column;gap:6px;font-size:14px}
+.lv-msgs p{margin:0;line-height:1.4;word-break:break-word}
+.lv-msgs b{color:#7fe7f2;margin-right:4px}
+.lv-msgs p.me b{color:#f2c46d}
+.lv-send{display:flex;gap:8px;margin-top:10px}
+.lv-send input{flex:1;min-width:0;padding:9px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#0c141b;color:#e8f1f5;font-family:inherit;font-size:14px}
+.lv-send .ad-btn{padding:9px 14px}
+.lv-toast{position:fixed;right:20px;bottom:20px;z-index:50;max-width:320px;padding:16px 18px;border-radius:18px;background:#10202b;border:1px solid rgba(34,211,238,.5);box-shadow:0 20px 50px rgba(0,0,0,.5);animation:lvPop .3s cubic-bezier(.2,1.4,.4,1) both}
+.lv-toast p{margin:0 0 12px;font-size:15px}
+.lv-toast div{display:flex;gap:10px}
+.lv-toast .ad-btn{padding:8px 16px}
+@keyframes lvPop{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
+@media(max-width:860px){.lv-grid{grid-template-columns:1fr}}
+`;

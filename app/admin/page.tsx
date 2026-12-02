@@ -9,6 +9,7 @@ type Item = { id: string; title: string; kind: string; created_at: string; user_
 const OPTIONS = [
   { icon: "📚", name: "Subjects", text: "Review the Vidya Akadosh (11) and Vidya Aurora (12) chapter lists.", href: "/admin/subjects" },
   { icon: "🎥", name: "Video editor", text: "Add YouTube lessons or upload MP4 videos.", href: "/admin/videos" },
+  { icon: "🔴", name: "Live Class", text: "Teach live with camera, screen, or both. Chat and take doubts.", href: "/admin/live" },
   { icon: "🗒️", name: "Notes editor", text: "Write notes and attach JPEG, MP4, or PDF files.", href: "/admin/notes" },
   { icon: "📝", name: "DPP", text: "Publish daily practice problem sets.", href: "" },
   { icon: "🗂️", name: "Question Bank", text: "Add, review and remove questions by subject and chapter.", href: "/admin/questions" },
