@@ -12,6 +12,7 @@ const OPTIONS = [
   { icon: "🔴", name: "Live Class", text: "Teach live with camera, screen, or both. Chat and take doubts.", href: "/admin/live" },
   { icon: "📱", name: "Writing pad", text: "Open on your phone or tablet to write on the Live Class board.", href: "/admin/board" },
   { icon: "🗒️", name: "Notes editor", text: "Write notes and attach JPEG, MP4, or PDF files.", href: "/admin/notes" },
+  { icon: "📂", name: "Study material", text: "Upload and edit any file (JPG, PDF, Word, video…) for Class 9–12, by subject.", href: "/admin/materials" },
   { icon: "📝", name: "DPP", text: "Publish daily practice problem sets.", href: "/admin/dpp" },
   { icon: "🗂️", name: "Question Bank", text: "Add, review and remove questions by subject and chapter.", href: "/admin/questions" },
   { icon: "✨", name: "Ask Cosmo", text: "Set up and control Cosmo, the AI tutor.", href: "/admin/cosmo" },

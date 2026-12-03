@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowRight, BookOpen, ClipboardCheck, FileText, Flame, LayoutDashboard, Library, ListChecks, Plus, Search, Settings, ShieldCheck, Sparkles, StickyNote, Target, Timer, Trash2, Video, TrendingUp, Orbit, Radio } from "lucide-react";
+import { ArrowRight, BookOpen, ClipboardCheck, FileText, Flame, LayoutDashboard, Library, ListChecks, Plus, Search, Settings, ShieldCheck, Sparkles, StickyNote, Target, Timer, Trash2, Video, TrendingUp, Orbit, Radio, FolderOpen } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import ProfileMenu from "@/components/ProfileMenu";
 import TwinkleStars from "@/components/TwinkleStars";
@@ -29,6 +29,7 @@ const NAV = [
   { en: "Videos", icon: Video, href: "/dashboard/videos" },
   { en: "Live Class", icon: Radio, href: "/dashboard/live" },
   { en: "Class Notes", icon: FileText, href: "/dashboard/notes" },
+  { en: "Study Material", icon: FolderOpen, href: "/dashboard/materials" },
   { en: "DPP", icon: ListChecks, href: "/dashboard/dpp" },
   { en: "Question Bank", icon: Library, href: "/dashboard/question-bank" },
   { en: "PYQ Zone", icon: Orbit, href: "/dashboard/pyq-zone" },
@@ -166,6 +167,7 @@ export default function Dashboard() {
           <section className="ds-quick" aria-label="More">
             <Link href="/dashboard/syllabus"><BookOpen size={16} />Syllabus</Link>
             <Link href="/dashboard/notes"><FileText size={16} />Class notes</Link>
+            <Link href="/dashboard/materials"><FolderOpen size={16} />Study material</Link>
             <Link href="/dashboard/pyq-zone"><Orbit size={16} />PYQ Zone</Link>
             <Link href="/dashboard/focus"><Timer size={16} />Focus timer</Link>
           </section>
