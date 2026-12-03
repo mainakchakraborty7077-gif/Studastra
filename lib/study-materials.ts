@@ -1,4 +1,5 @@
 import { BATCH_NAME_BY_CLASS } from "@/lib/batches";
+import { BASICS_CHAPTER, syllabusChapters } from "@/lib/learning-library";
 
 export const STUDY_MATERIALS_BUCKET = "study-materials";
 export const MATERIAL_CLASSES = ["9", "10", "11", "12"] as const;
@@ -17,7 +18,43 @@ export const SUBJECT_ICON: Record<MaterialSubject, string> = {
 };
 
 export const MATERIAL_SELECT =
-  "id,title,description,class_level,subject,chapter,file_path,file_name,file_type,file_size,published,created_at";
+  "id,title,description,class_level,subject,chapter,level,file_path,file_name,file_type,file_size,published,created_at";
+
+export const MATERIAL_LEVELS = ["basic", "brain_teaser"] as const;
+export type MaterialLevel = (typeof MATERIAL_LEVELS)[number];
+export const LEVEL_LABEL: Record<MaterialLevel, string> = { basic: "Basic", brain_teaser: "Brain Teasers" };
+export const LEVEL_ICON: Record<MaterialLevel, string> = { basic: "🌱", brain_teaser: "🧠" };
+export const LEVEL_HINT: Record<MaterialLevel, string> = {
+  basic: "Core concepts, notes and fundamentals",
+  brain_teaser: "Tricky problems and challenge questions",
+};
+export const GENERAL_TOPIC = "General";
+
+/** NCERT-aligned topics for Class 9 and 10 (Science split into Physics, Chemistry and Biology). */
+const JUNIOR_SYLLABUS: Record<"9" | "10", Record<MaterialSubject, string[]>> = {
+  "9": {
+    Physics: ["Motion", "Force and Laws of Motion", "Gravitation", "Work and Energy", "Sound"],
+    Chemistry: ["Matter in Our Surroundings", "Is Matter Around Us Pure?", "Atoms and Molecules", "Structure of the Atom"],
+    Mathematics: ["Number Systems", "Polynomials", "Coordinate Geometry", "Linear Equations in Two Variables", "Introduction to Euclid's Geometry", "Lines and Angles", "Triangles", "Quadrilaterals", "Circles", "Heron's Formula", "Surface Areas and Volumes", "Statistics"],
+    Biology: ["The Fundamental Unit of Life", "Tissues", "Diversity in Living Organisms", "Why Do We Fall Ill?", "Natural Resources", "Improvement in Food Resources"],
+  },
+  "10": {
+    Physics: ["Light: Reflection and Refraction", "The Human Eye and the Colourful World", "Electricity", "Magnetic Effects of Electric Current", "Sources of Energy"],
+    Chemistry: ["Chemical Reactions and Equations", "Acids, Bases and Salts", "Metals and Non-metals", "Carbon and its Compounds", "Periodic Classification of Elements"],
+    Mathematics: ["Real Numbers", "Polynomials", "Pair of Linear Equations in Two Variables", "Quadratic Equations", "Arithmetic Progressions", "Triangles", "Coordinate Geometry", "Introduction to Trigonometry", "Some Applications of Trigonometry", "Circles", "Areas Related to Circles", "Surface Areas and Volumes", "Statistics", "Probability"],
+    Biology: ["Life Processes", "Control and Coordination", "How do Organisms Reproduce?", "Heredity and Evolution", "Our Environment"],
+  },
+};
+
+/** Syllabus topics in order for one class and subject. */
+export function syllabusTopics(classLevel: MaterialClass, subject: MaterialSubject): string[] {
+  if (classLevel === "9" || classLevel === "10") return JUNIOR_SYLLABUS[classLevel][subject];
+  try {
+    return syllabusChapters(classLevel, subject).filter((c) => c !== BASICS_CHAPTER);
+  } catch {
+    return [];
+  }
+}
 
 export type StudyMaterial = {
   id: string;
@@ -26,6 +63,7 @@ export type StudyMaterial = {
   class_level: MaterialClass;
   subject: MaterialSubject;
   chapter: string;
+  level: MaterialLevel;
   file_path: string;
   file_name: string;
   file_type: string;
