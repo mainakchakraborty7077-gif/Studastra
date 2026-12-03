@@ -5,17 +5,17 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 type Item = { id: string; title: string; kind: string; created_at: string; user_id: string };
 
-// The six admin options. An empty href means the section is not built yet.
+// Admin options. An empty href shows the tile as "Coming soon".
 const OPTIONS = [
   { icon: "📚", name: "Subjects", text: "Review the Vidya Akadosh (11) and Vidya Aurora (12) chapter lists.", href: "/admin/subjects" },
   { icon: "🎥", name: "Video editor", text: "Add YouTube lessons or upload MP4 videos.", href: "/admin/videos" },
   { icon: "🔴", name: "Live Class", text: "Teach live with camera, screen, or both. Chat and take doubts.", href: "/admin/live" },
   { icon: "📱", name: "Writing pad", text: "Open on your phone or tablet to write on the Live Class board.", href: "/admin/board" },
   { icon: "🗒️", name: "Notes editor", text: "Write notes and attach JPEG, MP4, or PDF files.", href: "/admin/notes" },
-  { icon: "📝", name: "DPP", text: "Publish daily practice problem sets.", href: "" },
+  { icon: "📝", name: "DPP", text: "Publish daily practice problem sets.", href: "/admin/dpp" },
   { icon: "🗂️", name: "Question Bank", text: "Add, review and remove questions by subject and chapter.", href: "/admin/questions" },
-  { icon: "✨", name: "Ask Cosmo", text: "Set up and control Cosmo, the AI tutor.", href: "" },
-  { icon: "🎯", name: "Quiz", text: "Build quizzes from the question bank.", href: "" },
+  { icon: "✨", name: "Ask Cosmo", text: "Set up and control Cosmo, the AI tutor.", href: "/admin/cosmo" },
+  { icon: "🎯", name: "Quiz", text: "Build quizzes from the question bank.", href: "/admin/quiz" },
   { icon: "📈", name: "Progress", text: "See how every student is progressing.", href: "/admin/progress" },
 ];
 

@@ -6,8 +6,9 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Award, BarChart3, CheckCircle2, ClipboardList, Clock3, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import TwinkleStars from "@/components/TwinkleStars";
+import { cleanTitle, kindOf } from "@/lib/sections";
 
-type TestRow = { id: string; title: string; description: string; created_at: string; duration_minutes: number };
+type TestRow = { id: string; title: string; description: string; created_at: string; duration_minutes: number; kind?: string };
 type Attempt = {
   id: string;
   test_id: string;
@@ -108,7 +109,7 @@ export default function PracticeTestsPage() {
       } else {
         attemptRows = (detailed.data || []) as Attempt[];
       }
-      setTests((testRows || []) as TestRow[]);
+      setTests(((testRows || []) as TestRow[]).filter((t) => kindOf(t.title) !== "bank").map((t) => ({ ...t, title: kindOf(t.title) === "test" ? t.title : `${kindOf(t.title) === "dpp" ? "DPP" : "Quiz"} · ${cleanTitle(t.title)}`, kind: kindOf(t.title) })));
       setAttempts(attemptRows);
       setMessage("");
     }
@@ -176,8 +177,8 @@ export default function PracticeTestsPage() {
     <style>{styles}</style>
     <header className="nav" style={{ height: 64 }}><Link className="brand" href="/dashboard"><img className="logo logo-img" src="/logo.png" alt="StudAstra" /> StudAstra</Link><Link className="btn small" href="/dashboard"><ArrowLeft size={14}/> Dashboard</Link></header>
     <section><span className="pill"><ClipboardList size={14}/> PRACTICE TESTS</span><h1 style={{ fontSize: 38, marginBottom: 4 }}>Test your understanding</h1><p className="muted">Choose a practice test and get your score as soon as you submit. Every attempt is saved to your report card below.</p>{message && <p className="muted" role="status">{message}</p>}
-      {!message && tests.length === 0 && <div className="panel empty">No tests are published yet. Check back soon.</div>}
-      <div className="features">{tests.map((test) => {
+      {!message && tests.filter((t) => t.kind === "test").length === 0 && <div className="panel empty">No tests are published yet. Check back soon.</div>}
+      <div className="features">{tests.filter((t) => t.kind === "test").map((test) => {
         const list = byTest.get(test.id) || [];
         const latest = list[0];
         const best = list.reduce<Attempt | undefined>((top, a) => (!top || a.score / a.total > top.score / top.total ? a : top), undefined);

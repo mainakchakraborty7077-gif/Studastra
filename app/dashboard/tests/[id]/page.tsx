@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, BookOpen, Check, ChevronLeft, ChevronRight, Clock3, Flag, Image as ImageIcon, Info, Send, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import TwinkleStars from "@/components/TwinkleStars";
+import { KIND_HOME, KIND_LABEL, cleanTitle, kindOf, type SectionKind } from "@/lib/sections";
 
 type TestInfo = { id: string; title: string; description: string; duration_minutes: number };
 type QuestionType = "single_correct" | "multiple_correct" | "match_columns";
@@ -19,6 +20,7 @@ const bucket = "test-question-images";
 export default function TakeTestPage() {
   const params = useParams<{ id: string }>();
   const testId = params.id;
+  const [kind, setKind] = useState<SectionKind>("test");
   const [test, setTest] = useState<TestInfo | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Record<string, QuestionAnswer>>({});
@@ -61,7 +63,8 @@ export default function TakeTestPage() {
       const validSaved = saved && Number.isFinite(saved.expiresAt) ? saved : null;
       const deadline = validSaved?.expiresAt ?? Date.now() + info.duration_minutes * 60_000;
       setStorageKey(saveKey);
-      setTest(info);
+      setKind(kindOf(info.title));
+      setTest({ ...info, title: cleanTitle(info.title) });
       setQuestions(withImages);
       setAnswers(validSaved?.answers || {});
       setMarked(validSaved?.marked || []);
@@ -207,7 +210,7 @@ export default function TakeTestPage() {
         <div><b style={{ fontSize: 22 }}>{result.attempted ? `${Math.round((result.score / result.attempted) * 1000) / 10}%` : "—"}</b><br/><span className="muted">Accuracy</span></div>
         {result.timeTaken !== null && <div><b style={{ fontSize: 22 }}>{Math.floor(result.timeTaken / 60)}m {String(result.timeTaken % 60).padStart(2, "0")}s</b><br/><span className="muted">Time taken</span></div>}
       </div>
-      <p className="muted">This attempt is saved to your report card.</p><div className="row" style={{ justifyContent: "center", gap: 10 }}><Link className="btn primary" href="/dashboard/tests#report-card">View report card &amp; leaderboard</Link><Link className="btn" href="/dashboard/tests">Back to practice tests</Link></div></section> : <div className="exam-layout">
+      <p className="muted">This attempt is saved to your report card.</p><div className="row" style={{ justifyContent: "center", gap: 10 }}><Link className="btn primary" href="/dashboard/tests#report-card">View report card &amp; leaderboard</Link><Link className="btn" href={KIND_HOME[kind]}>Back to {kind === "test" ? "practice tests" : kind === "dpp" ? "DPPs" : kind === "quiz" ? "quizzes" : "question bank"}</Link></div></section> : <div className="exam-layout">
       <section className="exam-main">
         <div className="exam-subjectbar"><span className="exam-subject">Practice Test <Info size={13}/></span><span className="exam-subject-help">{test?.title}</span></div>
         <div className="exam-sectionbar"><span>Q. No: {questions.length ? current + 1 : "—"} &nbsp; · &nbsp; Test size: {questions.length}</span><span>Q. Type : <b>{question?.question_type === "multiple_correct" ? "MCQ Multiple" : question?.question_type === "match_columns" ? "Match Columns" : "MCQ Single"}</b></span></div>
@@ -247,7 +250,7 @@ export default function TakeTestPage() {
         <button className="exam-submit-side" type="button" onClick={() => setShowSubmit(true)} disabled={busy}><Send size={15}/> Submit Test</button>
       </aside>
     </div>}
-    <footer className="exam-footer"><Link href="/dashboard/tests"><ArrowLeft size={14}/> Exit to practice tests</Link><span>{test?.description}</span></footer>
+    <footer className="exam-footer"><Link href={KIND_HOME[kind]}><ArrowLeft size={14}/> Exit to {KIND_LABEL[kind] === "Practice test" ? "practice tests" : KIND_LABEL[kind]}</Link><span>{test?.description}</span></footer>
     {showSubmit && <div className="exam-modal-backdrop" role="presentation"><section className="exam-modal" role="dialog" aria-modal="true" aria-labelledby="submit-heading"><h2 id="submit-heading">Submit this exam?</h2><p>You have answered {answeredCount} of {questions.length} questions. {unansweredCount ? `${unansweredCount} question${unansweredCount === 1 ? " is" : "s are"} unanswered and will be scored as incorrect.` : "All questions have an answer."}</p><div className="row"><button className="btn" type="button" onClick={() => setShowSubmit(false)}>Continue exam</button><button className="btn primary" type="button" disabled={busy} onClick={() => void submitTest(false)}>{busy ? "Submitting…" : "Submit exam"}</button></div></section></div>}
   </main>;
 }

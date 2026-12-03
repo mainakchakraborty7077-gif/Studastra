@@ -5,6 +5,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, ArrowLeftRight, ImagePlus, Plus, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { KIND_LABEL, cleanTitle, kindOf, withPrefix, type SectionKind } from "@/lib/sections";
 
 type QuestionType = "single_correct" | "multiple_correct" | "match_columns";
 type QuestionDraft = { prompt: string; questionType: QuestionType; options: string[]; correctOption: number; correctOptions: number[]; matchLeft: string[]; correctMatches: number[]; image: File | null };
@@ -17,6 +18,7 @@ export default function AdminTestsPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [durationMinutes, setDurationMinutes] = useState(180);
+  const [kind, setKind] = useState<SectionKind>("test");
   const [questions, setQuestions] = useState<QuestionDraft[]>([newQuestion()]);
   const [message, setMessage] = useState("Checking administrator access…");
   const [busy, setBusy] = useState(false);
@@ -35,6 +37,11 @@ export default function AdminTestsPage() {
     setTests((data || []) as TestRow[]);
     setMessage("");
   }
+
+  useEffect(() => {
+    const k = new URLSearchParams(window.location.search).get("kind");
+    if (k === "dpp" || k === "quiz") { setKind(k); setDurationMinutes(k === "dpp" ? 30 : 10); }
+  }, []);
 
   useEffect(() => { void load().catch((error) => setMessage(error instanceof Error ? error.message : "Could not load tests.")); }, [router]);
 
@@ -125,7 +132,7 @@ export default function AdminTestsPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Please sign in again.");
       const { data: test, error: testError } = await supabase.from("tests").insert({
-        created_by: user.id, title: title.trim(), description: description.trim(), published: false, duration_minutes: durationMinutes,
+        created_by: user.id, title: withPrefix(kind, title), description: description.trim(), published: false, duration_minutes: durationMinutes,
       }).select("id").single();
       if (testError) throw testError;
 
@@ -156,7 +163,7 @@ export default function AdminTestsPage() {
       if (publishError) throw publishError;
       setTitle(""); setDescription(""); setDurationMinutes(180); setQuestions([newQuestion()]);
       await load();
-      setMessage("Test published. Students can now find it in Practice tests.");
+      setMessage(kind === "dpp" ? "DPP published. Students can find it under DPP." : kind === "quiz" ? "Quiz published. Students can find it under Quiz." : "Test published. Students can now find it in Practice tests.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not publish this test.");
     } finally { setBusy(false); }
@@ -170,6 +177,7 @@ export default function AdminTestsPage() {
         <form className="panel stack" onSubmit={createTest}>
           <h3>Test details</h3>
           <label className="label" htmlFor="test-title">Title</label><input className="input" id="test-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} placeholder="e.g. Cell biology basics" required />
+          <label className="label" htmlFor="test-kind">Publish as</label><select className="input" id="test-kind" value={kind} onChange={(e) => setKind(e.target.value as SectionKind)}><option value="test">Practice test</option><option value="dpp">DPP (daily practice problems)</option><option value="quiz">Quiz</option></select>
           <label className="label" htmlFor="test-description">Description</label><textarea className="input textarea" id="test-description" value={description} onChange={(e) => setDescription(e.target.value)} maxLength={2000} placeholder="What should students know before starting?" />
           <label className="label" htmlFor="test-duration">Exam duration (minutes)</label><input className="input" id="test-duration" type="number" min={1} max={300} step={1} value={durationMinutes} onChange={(e) => setDurationMinutes(Math.min(300, Math.max(1, Number(e.target.value) || 1)))} required />
           {questions.map((question, questionIndex) => <fieldset className="panel stack" key={questionIndex} style={{ padding: 16 }}>
@@ -236,8 +244,8 @@ export default function AdminTestsPage() {
           {questions.length < 20 && <button className="btn" type="button" onClick={() => setQuestions((current) => [...current, newQuestion()])}><Plus size={15}/> Add question</button>}
           <button className="btn primary" disabled={busy || !title.trim()}>{busy ? "Publishing…" : "Publish test"}</button>
         </form>
-        <div className="panel"><h3>Your tests</h3>{tests.length === 0 ? <div className="empty">No tests yet. Create one to get started.</div> : tests.map((test) => <article className="resource" key={test.id}>
-          <div className="test-row-heading"><b>{test.title}</b><span className="pill">{test.published ? "Published" : "Draft"}</span></div>
+        <div className="panel"><h3>Your tests</h3>{tests.filter((t) => kindOf(t.title) !== "bank").length === 0 ? <div className="empty">No tests yet. Create one to get started.</div> : tests.filter((t) => kindOf(t.title) !== "bank").map((test) => <article className="resource" key={test.id}>
+          <div className="test-row-heading"><b>{cleanTitle(test.title)}</b><span className="pill">{kindOf(test.title) !== "test" ? `${KIND_LABEL[kindOf(test.title)]} · ` : ""}{test.published ? "Published" : "Draft"}</span></div>
           <p>{test.duration_minutes} minute exam · {new Date(test.created_at).toLocaleDateString()}</p>
           {test.description && <p>{test.description}</p>}
           <button className="test-delete-button" type="button" disabled={busy || deletingTestId !== null} onClick={() => void deleteTest(test)} aria-label={`Delete ${test.title}`}><Trash2 size={14}/>{deletingTestId === test.id ? "Deleting…" : "Delete test"}</button>

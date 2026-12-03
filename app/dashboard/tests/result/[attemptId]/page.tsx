@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { cleanTitle } from "@/lib/sections";
 import TwinkleStars from "@/components/TwinkleStars";
 
 type Attempt = { id: string; test_id: string; score: number; total: number; completed_at: string; attempted?: number | null; time_taken_seconds?: number | null };
@@ -38,7 +39,7 @@ export default function ResultSheet() {
       if (!row) { setMsg("This result could not be found."); return; }
       setA(row);
       const t = await s.from("tests").select("title").eq("id", row.test_id).maybeSingle();
-      if (t.data?.title) setTitle(t.data.title);
+      if (t.data?.title) setTitle(cleanTitle(t.data.title));
       const all = await s.from("test_attempts").select("id,completed_at,score,total").eq("test_id", row.test_id).eq("user_id", user.id).order("completed_at");
       const idx = (all.data ?? []).findIndex((x) => x.id === row.id);
       if (idx >= 0) setAttemptNo(idx + 1);
