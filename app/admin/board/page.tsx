@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { Board } from "@/lib/board";
+import { Board, OUT_H, OUT_W, SIDE_W } from "@/lib/board";
 import { BoardLink, type LinkPeer, type Pen } from "@/lib/boardSync";
 import { BoardSurface, BoardToolbar, defaultPen } from "@/components/BoardKit";
 
@@ -23,6 +23,7 @@ export default function WritingPadPage() {
   const [fs, setFs] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   const [boxW, setBoxW] = useState<number | null>(null);
+  const [err, setErr] = useState("");
 
   useEffect(() => {
     let gone = false;
@@ -47,14 +48,21 @@ export default function WritingPadPage() {
     return () => { gone = true; l?.close(); b?.destroy(); };
   }, []);
 
-  // Fit the 16:9 board into whatever space the toolbar leaves.
+  // The studio's "Board + camera (side)" streams a 4:3 board: write on the same shape.
+  const studioCam = !!studios[0]?.cam;
+  useEffect(() => { board?.setSize(studioCam ? SIDE_W : OUT_W, OUT_H); }, [board, studioCam]);
+  const aspect = studioCam ? SIDE_W / OUT_H : OUT_W / OUT_H;
+
+  useEffect(() => { if (!err) return; const t = window.setTimeout(() => setErr(""), 5000); return () => window.clearTimeout(t); }, [err]);
+
+  // Fit the board into whatever space the toolbar leaves.
   useEffect(() => {
     const fit = () => {
       setPortrait(window.innerHeight > window.innerWidth);
       const el = stage.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
-      setBoxW(Math.floor(Math.min(r.width, (r.height * 16) / 9)));
+      setBoxW(Math.floor(Math.min(r.width, r.height * aspect)));
     };
     fit();
     const ro = typeof ResizeObserver !== "undefined" && stage.current ? new ResizeObserver(fit) : null;
@@ -62,7 +70,7 @@ export default function WritingPadPage() {
     window.addEventListener("resize", fit);
     window.addEventListener("orientationchange", fit);
     return () => { ro?.disconnect(); window.removeEventListener("resize", fit); window.removeEventListener("orientationchange", fit); };
-  }, [status]);
+  }, [status, aspect]);
 
   // Stop the page itself from scrolling / bouncing while writing.
   useEffect(() => {
@@ -118,11 +126,12 @@ export default function WritingPadPage() {
         <button type="button" className="pd-fs" onClick={() => void toggleFullscreen()}>{fs ? "Exit full screen" : "⛶ Full screen"}</button>
       </header>
       {portrait && <p className="pd-rotate">Turn your device sideways for a bigger board.</p>}
+      {err && <p className="pd-err" role="alert">{err}</p>}
       <div className="pd-main">
-        <aside className="pd-tools"><BoardToolbar board={board} link={link} pen={pen} setPen={setPen} big /></aside>
+        <aside className="pd-tools"><BoardToolbar board={board} link={link} pen={pen} setPen={setPen} onError={setErr} big /></aside>
         <div className="pd-stage" ref={stage}>
           <div style={{ width: boxW ?? "100%" }}>
-            <BoardSurface board={board} link={link} pen={pen} camCorner={!!studio?.cam} />
+            <BoardSurface board={board} link={link} pen={pen} setPen={setPen} onError={setErr} />
           </div>
         </div>
       </div>
@@ -144,6 +153,7 @@ const css = `
 .pd-state{flex:1;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pd-fs{padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:none;color:#e8f1f5;font-size:14px;font-family:inherit}
 .pd-rotate{margin:0 10px 6px;font-size:13px;color:#f2c46d}
+.pd-err{margin:0 10px 6px;font-size:13px;color:#fda4af}
 .pd-main{flex:1;min-height:0;display:flex;gap:8px;padding:0 8px 8px}
 .pd.portrait .pd-main{flex-direction:column}
 .pd-tools{flex:none;overflow:auto;-webkit-overflow-scrolling:touch}

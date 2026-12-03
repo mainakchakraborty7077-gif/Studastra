@@ -1,67 +1,118 @@
 "use client";
 
 /**
- * The live-class board: a 1280x720 (16:9) drawing surface with pages, used by the
- * educator studio (/admin/live, where it can be streamed as a video source) and by the
- * phone / tablet writing pad (/admin/board). Both sides keep the same state by
+ * The live-class board: an infinite drawing surface with pages, used by the educator
+ * studio (/admin/live, where its view can be streamed as a video source) and by the
+ * phone / tablet writing pad (/admin/board). Both sides keep the same content by
  * exchanging small operations over a Supabase Realtime broadcast channel.
  *
- * Coordinates travel as integers 0..10000 (normalised 0-1 x 10000) and pressure 0..100,
- * so a stroke looks the same at any screen size.
+ * Content lives in world coordinates (1 unit = 1 output pixel at 100% zoom). Each
+ * device has its own view of every page (centre + zoom) and renders that view onto
+ * `canvas` (W x H output pixels: 1280x720, or 960x720 for "Board + camera (side)").
+ * Pen width is in world units, so a line keeps its look relative to the writing.
+ * Images (e.g. a screenshot of a question) sit under the ink; their pixels are sent
+ * separately (see BoardLink) and appear once they arrive.
  */
 
-export const BW = 1280;
-export const BH = 720;
-export const Q = 10000;
+export const OUT_W = 1280;
+export const OUT_H = 720;
+export const SIDE_W = 960;
+export const MIN_Z = 0.1;
+export const MAX_Z = 8;
 
-export type Tool = "pen" | "hl" | "eraser";
+export type DrawTool = "pen" | "hl" | "eraser";
+export type Tool = DrawTool | "select" | "hand";
 export type Bg = "white" | "black" | "grid";
-export type Stroke = { id: string; tool: Tool; c: string; w: number; p: number[] }; // p = [x,y,pressure, x,y,pressure, ...]
-type Action = { id: string; k: "add"; s: Stroke } | { id: string; k: "clear"; prev: Stroke[] };
-type Page = { bg: Bg; strokes: Stroke[]; undo: Action[]; redo: Action[] };
+export type Stroke = { id: string; tool: DrawTool; c: string; w: number; p: number[] }; // p = [x,y,pressure, ...] in world units
+export type Img = { id: string; x: number; y: number; w: number; h: number };
+export type Box = [number, number, number, number];
+export type View = { cx: number; cy: number; z: number };
+type Action =
+  | { id: string; k: "add"; s: Stroke }
+  | { id: string; k: "clear"; prev: Stroke[]; prevImgs: Img[] }
+  | { id: string; k: "img"; img: Img }
+  | { id: string; k: "imv"; img: string; from: Box; to: Box }
+  | { id: string; k: "idel"; img: Img; at: number };
+type Page = { bg: Bg; strokes: Stroke[]; images: Img[]; undo: Action[]; redo: Action[]; view: View };
 
 /** One operation sent between the studio and the pad. */
 export type Op =
-  | { t: "s"; id: string; pg: number; tool?: Tool; c?: string; w?: number; p: number[]; d?: 1 } // stroke points (chunk); d=1 ends it
+  | { t: "s"; id: string; pg: number; tool?: DrawTool; c?: string; w?: number; p: number[]; d?: 1 } // stroke points (chunk); d=1 ends it
   | { t: "x"; id: string } // stroke cancelled (two-finger gesture etc.)
   | { t: "undo"; pg: number; a: string }
   | { t: "redo"; pg: number; a: string }
   | { t: "clear"; pg: number; a: string }
   | { t: "bg"; pg: number; bg: Bg }
   | { t: "goto"; n: number }
-  | { t: "add"; at: number };
+  | { t: "add"; at: number }
+  | { t: "img"; pg: number; im: Img } // image added (pixels follow as img-data); action id = image id
+  | { t: "im"; pg: number; id: string; b: Box; a?: string; f?: Box } // image moved / resized; a = final (history), f = where it was
+  | { t: "idel"; pg: number; id: string; a: string }
+  | { t: "v"; pg: number; v: View }; // the pad's view (the studio follows it when "Follow pad view" is on)
 
-export type SyncPage = { n: number; bg: Bg; strokes: Stroke[] };
+export type SyncPage = { n: number; bg: Bg; strokes: Stroke[]; images: Img[] };
 
 export const COLORS = ["#111827", "#ffffff", "#ef4444", "#2563eb", "#16a34a", "#f97316", "#a855f7", "#facc15"];
-export const SIZES: Record<Tool, number[]> = { pen: [2, 4, 7, 12], hl: [14, 22, 32, 44], eraser: [18, 36, 64, 110] };
+export const SIZES: Record<DrawTool, number[]> = { pen: [2, 4, 7, 12], hl: [14, 22, 32, 44], eraser: [18, 36, 64, 110] };
+export const isDraw = (t: Tool): t is DrawTool => t === "pen" || t === "hl" || t === "eraser";
 
 export function bid() {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
+export const r1 = (v: number) => Math.round(v * 10) / 10;
+const clampZ = (z: number) => Math.max(MIN_Z, Math.min(MAX_Z, z));
+const homeView = (): View => ({ cx: OUT_W / 2, cy: OUT_H / 2, z: 1 });
+function newPage(bg: Bg): Page { return { bg, strokes: [], images: [], undo: [], redo: [], view: homeView() }; }
+const boxOf = (i: Img): Box => [i.x, i.y, i.w, i.h];
 
-function newPage(bg: Bg): Page { return { bg, strokes: [], undo: [], redo: [] }; }
+const bboxCache = new WeakMap<Stroke, [number, number, number, number]>();
+function strokeBox(s: Stroke) {
+  let b = bboxCache.get(s);
+  if (b) return b;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i + 1 < s.p.length; i += 3) {
+    const x = s.p[i], y = s.p[i + 1];
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  const m = s.w * 1.4;
+  b = [x0 - m, y0 - m, x1 + m, y1 + m];
+  bboxCache.set(s, b);
+  return b;
+}
+
+export type BoardEvent = "change" | "view";
 
 export class Board {
   canvas: HTMLCanvasElement;
+  W = OUT_W;
+  H = OUT_H;
   private g: CanvasRenderingContext2D;
   private layer: HTMLCanvasElement;
   private lg: CanvasRenderingContext2D;
   private scratch: HTMLCanvasElement;
   private sg: CanvasRenderingContext2D;
-  private bgCache = new Map<Bg, HTMLCanvasElement>();
+  private layerKey = "";
   pages: Page[] = [newPage("white")];
   cur = 0;
   /** Strokes still being drawn (local or remote), by id. */
   live = new Map<string, Stroke & { pg: number }>();
-  /** Called after any change to pages / current page / background (for React state). */
-  onChange: () => void = () => {};
+  /** Image pixels (data URLs) and decoded elements, by image id. */
+  imgData = new Map<string, string>();
+  private imgEl = new Map<string, HTMLImageElement>();
+  /** The selected image (select tool); its handles are drawn by the UI, never on `canvas`. */
+  selected: string | null = null;
+  /** Studio only: follow the views the pad sends. */
+  followRemote = false;
+  remoteViews = new Map<number, View>();
+  /** Called when the user of this device changes the view (the pad sends it on). */
+  onUserView: (pg: number, v: View) => void = () => {};
+  private subs = new Set<(e: BoardEvent) => void>();
   private raf = 0;
   private worker: Worker | null = null;
   private workerUrl = "";
 
   constructor() {
-    const mk = () => { const c = document.createElement("canvas"); c.width = BW; c.height = BH; return c; };
+    const mk = () => { const c = document.createElement("canvas"); c.width = this.W; c.height = this.H; return c; };
     this.canvas = mk(); this.layer = mk(); this.scratch = mk();
     this.g = this.canvas.getContext("2d")!;
     this.lg = this.layer.getContext("2d")!;
@@ -70,6 +121,21 @@ export class Board {
   }
 
   get page() { return this.pages[this.cur]; }
+  get view() { return this.page.view; }
+
+  subscribe(fn: (e: BoardEvent) => void) { this.subs.add(fn); return () => { this.subs.delete(fn); }; }
+  private emit(e: BoardEvent) { for (const f of [...this.subs]) f(e); }
+  private changed() { this.emit("change"); }
+
+  /** Output size (1280x720, or 960x720 when the camera takes a side strip). */
+  setSize(w: number, h: number) {
+    if (w === this.W && h === this.H) return;
+    this.W = w; this.H = h;
+    for (const c of [this.canvas, this.layer, this.scratch]) { c.width = w; c.height = h; }
+    this.layerKey = "";
+    this.render();
+    this.emit("view"); this.changed();
+  }
 
   /**
    * Keep repainting at ~30 fps from a worker timer, so a captured stream keeps
@@ -86,37 +152,104 @@ export class Board {
     if (this.workerUrl) URL.revokeObjectURL(this.workerUrl);
     this.workerUrl = "";
   }
-  destroy() { this.stopTicker(); cancelAnimationFrame(this.raf); }
+  destroy() { this.stopTicker(); cancelAnimationFrame(this.raf); this.subs.clear(); }
 
   /** Repaint on the next animation frame. */
   dirty() {
     if (this.raf) return;
     this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); });
   }
+  private dirtyLayer() { this.layerKey = ""; this.dirty(); }
+
+  // ---------- view ----------
+  /** Output pixel -> world. */
+  toWorld(sx: number, sy: number): [number, number] {
+    const v = this.view;
+    return [v.cx + (sx - this.W / 2) / v.z, v.cy + (sy - this.H / 2) / v.z];
+  }
+  /** World -> output pixel. */
+  toScreen(x: number, y: number): [number, number] {
+    const v = this.view;
+    return [(x - v.cx) * v.z + this.W / 2, (y - v.cy) * v.z + this.H / 2];
+  }
+  setView(v: View, user = false) {
+    const nv = { cx: v.cx, cy: v.cy, z: clampZ(v.z) };
+    if (!isFinite(nv.cx) || !isFinite(nv.cy) || !isFinite(nv.z)) return;
+    this.page.view = nv;
+    this.dirtyLayer();
+    this.emit("view");
+    if (user) this.onUserView(this.cur, nv);
+  }
+  /** Zoom by `k` keeping the output pixel (sx, sy) fixed (defaults to the centre). */
+  zoomAt(k: number, sx = this.W / 2, sy = this.H / 2, user = true) {
+    const v = this.view;
+    const [wx, wy] = this.toWorld(sx, sy);
+    const z = clampZ(v.z * k);
+    this.setView({ cx: wx - (sx - this.W / 2) / z, cy: wy - (sy - this.H / 2) / z, z }, user);
+  }
+  panBy(dx: number, dy: number, user = true) { const v = this.view; this.setView({ cx: v.cx + dx / v.z, cy: v.cy + dy / v.z, z: v.z }, user); }
+  resetView(user = true) { this.setView(homeView(), user); }
+  /** Fit everything on the page into view (or go home when the page is empty). */
+  fitContent(user = true) {
+    const p = this.page;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const s of p.strokes) { const b = strokeBox(s); x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+    for (const i of p.images) { x0 = Math.min(x0, i.x); y0 = Math.min(y0, i.y); x1 = Math.max(x1, i.x + i.w); y1 = Math.max(y1, i.y + i.h); }
+    if (!isFinite(x0)) { this.resetView(user); return; }
+    const w = Math.max(40, x1 - x0), h = Math.max(40, y1 - y0);
+    const z = clampZ(Math.min((this.W * 0.92) / w, (this.H * 0.92) / h, 2));
+    this.setView({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z }, user);
+  }
+  setFollow(on: boolean) {
+    this.followRemote = on;
+    const rv = this.remoteViews.get(this.cur);
+    if (on && rv) this.setView(rv);
+  }
 
   // ---------- drawing ----------
-  private background(bg: Bg) {
-    let c = this.bgCache.get(bg);
-    if (c) return c;
-    c = document.createElement("canvas"); c.width = BW; c.height = BH;
-    const g = c.getContext("2d")!;
+  private tf(g: CanvasRenderingContext2D) {
+    const v = this.view;
+    g.setTransform(v.z, 0, 0, v.z, this.W / 2 - v.cx * v.z, this.H / 2 - v.cy * v.z);
+  }
+
+  private background(g: CanvasRenderingContext2D) {
+    const bg = this.page.bg;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
     g.fillStyle = bg === "black" ? "#0b0f14" : "#ffffff";
-    g.fillRect(0, 0, BW, BH);
-    if (bg === "grid") {
-      g.strokeStyle = "rgba(37,99,235,.16)"; g.lineWidth = 1;
-      for (let x = 40; x < BW; x += 40) { g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, BH); g.stroke(); }
-      for (let y = 40; y < BH; y += 40) { g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(BW, y + 0.5); g.stroke(); }
-    }
-    this.bgCache.set(bg, c);
-    return c;
+    g.fillRect(0, 0, this.W, this.H);
+    if (bg !== "grid") return;
+    const v = this.view;
+    let s = 40;
+    while (s * v.z < 14) s *= 5;
+    while (s * v.z > 220 && s > 1.6) s /= 5;
+    const [wx0, wy0] = this.toWorld(0, 0);
+    const [wx1, wy1] = this.toWorld(this.W, this.H);
+    g.lineWidth = 1;
+    const lines = (major: boolean) => {
+      g.strokeStyle = major ? "rgba(37,99,235,.26)" : "rgba(37,99,235,.13)";
+      g.beginPath();
+      for (let i = Math.ceil(wx0 / s); i * s <= wx1; i++) {
+        if ((Math.round(i) % 5 === 0) !== major) continue;
+        const x = Math.round((i * s - v.cx) * v.z + this.W / 2) + 0.5;
+        g.moveTo(x, 0); g.lineTo(x, this.H);
+      }
+      for (let i = Math.ceil(wy0 / s); i * s <= wy1; i++) {
+        if ((Math.round(i) % 5 === 0) !== major) continue;
+        const y = Math.round((i * s - v.cy) * v.z + this.H / 2) + 0.5;
+        g.moveTo(0, y); g.lineTo(this.W, y);
+      }
+      g.stroke();
+    };
+    lines(false); lines(true);
   }
 
   static drawStroke(g: CanvasRenderingContext2D, s: Stroke) {
     const p = s.p;
     const n = Math.floor(p.length / 3);
     if (n === 0) return;
-    const X = (i: number) => (p[i * 3] / Q) * BW;
-    const Y = (i: number) => (p[i * 3 + 1] / Q) * BH;
+    const X = (i: number) => p[i * 3];
+    const Y = (i: number) => p[i * 3 + 1];
     g.save();
     g.lineCap = "round"; g.lineJoin = "round";
     if (s.tool === "eraser") { g.globalCompositeOperation = "destination-out"; g.strokeStyle = "#000"; g.fillStyle = "#000"; }
@@ -150,23 +283,61 @@ export class Board {
     g.restore();
   }
 
-  /** Redraw the committed strokes of the current page onto the cached layer. */
+  private visible(b: [number, number, number, number]) {
+    const [x0, y0] = this.toWorld(0, 0);
+    const [x1, y1] = this.toWorld(this.W, this.H);
+    return b[2] >= x0 && b[0] <= x1 && b[3] >= y0 && b[1] <= y1;
+  }
+
+  /** Redraw the committed ink of the current page (in view) onto the cached layer. */
   private rebuild() {
-    this.lg.clearRect(0, 0, BW, BH);
-    for (const s of this.page.strokes) Board.drawStroke(this.lg, s);
-    this.dirty();
+    const v = this.view;
+    this.lg.setTransform(1, 0, 0, 1, 0, 0);
+    this.lg.clearRect(0, 0, this.W, this.H);
+    this.tf(this.lg);
+    for (const s of this.page.strokes) if (this.visible(strokeBox(s))) Board.drawStroke(this.lg, s);
+    this.lg.setTransform(1, 0, 0, 1, 0, 0);
+    this.layerKey = `${this.cur}|${v.cx}|${v.cy}|${v.z}|${this.W}`;
+  }
+
+  private drawImages(g: CanvasRenderingContext2D) {
+    const imgs = this.page.images;
+    if (!imgs.length) return;
+    this.tf(g);
+    for (const im of imgs) {
+      if (!this.visible([im.x, im.y, im.x + im.w, im.y + im.h])) continue;
+      const el = this.imgEl.get(im.id);
+      if (el && el.complete && el.naturalWidth) g.drawImage(el, im.x, im.y, im.w, im.h);
+      else {
+        g.fillStyle = this.page.bg === "black" ? "rgba(255,255,255,.08)" : "rgba(15,23,42,.06)";
+        g.fillRect(im.x, im.y, im.w, im.h);
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        const [sx, sy] = this.toScreen(im.x + im.w / 2, im.y + im.h / 2);
+        g.fillStyle = this.page.bg === "black" ? "rgba(255,255,255,.5)" : "rgba(15,23,42,.45)";
+        g.font = "16px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillText("Loading image…", sx, sy);
+        this.tf(g);
+      }
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   render() {
     const g = this.g;
-    g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
-    g.drawImage(this.background(this.page.bg), 0, 0);
+    const v = this.view;
+    if (this.layerKey !== `${this.cur}|${v.cx}|${v.cy}|${v.z}|${this.W}`) this.rebuild();
+    this.background(g);
+    this.drawImages(g);
+    g.setTransform(1, 0, 0, 1, 0, 0);
     const live = [...this.live.values()].filter((s) => s.pg === this.cur);
     if (live.length === 0) { g.drawImage(this.layer, 0, 0); return; }
     // Live strokes (an eraser too) are drawn on a copy of the layer, so nothing is committed early.
-    this.sg.clearRect(0, 0, BW, BH);
+    this.sg.setTransform(1, 0, 0, 1, 0, 0);
+    this.sg.clearRect(0, 0, this.W, this.H);
     this.sg.drawImage(this.layer, 0, 0);
+    this.tf(this.sg);
     for (const s of live) Board.drawStroke(this.sg, s);
+    this.sg.setTransform(1, 0, 0, 1, 0, 0);
     g.drawImage(this.scratch, 0, 0);
   }
 
@@ -192,20 +363,120 @@ export class Board {
 
   cancelStroke(id: string) { if (this.live.delete(id)) this.dirty(); }
 
+  private record(page: Page, a: Action) {
+    page.undo.push(a);
+    if (page.undo.length > 300) page.undo.shift();
+    page.redo = [];
+  }
+
   private commit(s: Stroke, pg: number) {
     this.ensure(pg);
     const page = this.pages[pg];
     page.strokes.push(s);
-    page.undo.push({ id: s.id, k: "add", s });
-    if (page.undo.length > 300) page.undo.shift();
-    page.redo = [];
-    if (pg === this.cur) { Board.drawStroke(this.lg, s); this.dirty(); }
-    this.onChange();
+    this.record(page, { id: s.id, k: "add", s });
+    if (pg === this.cur && this.layerKey) {
+      this.tf(this.lg); Board.drawStroke(this.lg, s); this.lg.setTransform(1, 0, 0, 1, 0, 0);
+      this.dirty();
+    }
+    this.changed();
   }
 
+  // ---------- images ----------
+  /** Store an image's pixels (once they have all arrived). */
+  setImageData(id: string, data: string) {
+    if (this.imgData.get(id) === data) return;
+    this.imgData.set(id, data);
+    const el = new Image();
+    el.onload = () => { this.dirty(); this.changed(); };
+    el.src = data;
+    this.imgEl.set(id, el);
+    this.dirty();
+  }
+  findImage(id: string): { pg: number; im: Img } | null {
+    for (let pg = 0; pg < this.pages.length; pg++) {
+      const im = this.pages[pg].images.find((x) => x.id === id);
+      if (im) return { pg, im };
+    }
+    return null;
+  }
+  addImage(pg: number, im: Img) {
+    this.ensure(pg);
+    const page = this.pages[pg];
+    if (page.images.some((x) => x.id === im.id)) return;
+    const copy = { ...im };
+    page.images.push(copy);
+    this.record(page, { id: im.id, k: "img", img: copy });
+    if (pg === this.cur) this.dirty();
+    this.changed();
+  }
+  /** Move / resize. With `a` the move is final and goes into the history (from `f`). */
+  moveImage(pg: number, id: string, b: Box, a?: string, f?: Box) {
+    const page = this.pages[pg];
+    const im = page?.images.find((x) => x.id === id);
+    if (!im) return false;
+    [im.x, im.y, im.w, im.h] = b;
+    if (a && f) this.record(page, { id: a, k: "imv", img: id, from: f, to: [...b] as Box });
+    if (pg === this.cur) this.dirty();
+    this.emit("view");
+    if (a) this.changed();
+    return true;
+  }
+  deleteImage(pg: number, id: string, a: string) {
+    const page = this.pages[pg];
+    const at = page?.images.findIndex((x) => x.id === id) ?? -1;
+    if (!page || at < 0) return false;
+    const [img] = page.images.splice(at, 1);
+    this.record(page, { id: a, k: "idel", img, at });
+    if (this.selected === id) this.selected = null;
+    if (pg === this.cur) this.dirty();
+    this.emit("view"); this.changed();
+    return true;
+  }
+  select(id: string | null) { if (this.selected !== id) { this.selected = id; this.emit("view"); } }
+  /** Topmost image of the current page under a world point. */
+  imageAt(x: number, y: number): Img | null {
+    const imgs = this.page.images;
+    for (let i = imgs.length - 1; i >= 0; i--) {
+      const m = imgs[i];
+      if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) return m;
+    }
+    return null;
+  }
+
+  // ---------- undo / redo ----------
   /** The id of the action an undo / redo on this page would act on, if any. */
   topUndo(pg = this.cur) { return this.pages[pg]?.undo.at(-1)?.id; }
   topRedo(pg = this.cur) { return this.pages[pg]?.redo.at(-1)?.id; }
+
+  private setBox(page: Page, id: string, b: Box) {
+    const im = page.images.find((x) => x.id === id);
+    if (im) [im.x, im.y, im.w, im.h] = b;
+  }
+
+  private revert(page: Page, act: Action) {
+    switch (act.k) {
+      case "add": page.strokes = page.strokes.filter((s) => s.id !== act.s.id); break;
+      case "clear": page.strokes = [...act.prev, ...page.strokes]; page.images = [...act.prevImgs, ...page.images]; break;
+      case "img": page.images = page.images.filter((x) => x.id !== act.img.id); break;
+      case "imv": this.setBox(page, act.img, act.from); break;
+      case "idel": if (!page.images.some((x) => x.id === act.img.id)) page.images.splice(Math.min(act.at, page.images.length), 0, act.img); break;
+    }
+  }
+  private reapply(page: Page, act: Action) {
+    switch (act.k) {
+      case "add": page.strokes.push(act.s); break;
+      case "clear": act.prev = page.strokes; act.prevImgs = page.images; page.strokes = []; page.images = []; break;
+      case "img": if (!page.images.some((x) => x.id === act.img.id)) page.images.push(act.img); break;
+      case "imv": this.setBox(page, act.img, act.to); break;
+      case "idel": page.images = page.images.filter((x) => x.id !== act.img.id); break;
+    }
+  }
+  private afterHistory(pg: number) {
+    const page = this.pages[pg];
+    if (this.selected && !page.images.some((x) => x.id === this.selected) && pg === this.cur) this.selected = null;
+    if (pg === this.cur) this.dirtyLayer();
+    this.emit("view"); this.changed();
+  }
 
   /** Undo the action with this id. Returns false when this side does not know it. */
   undo(pg: number, a: string): boolean {
@@ -213,18 +484,18 @@ export class Board {
     if (!page) return false;
     const i = page.undo.findIndex((x) => x.id === a);
     if (i < 0) {
-      // Not in our history (e.g. the pad joined later): still remove the stroke if we have it.
+      // Not in our history (e.g. the pad joined later): still remove the stroke / image if we have it.
       const j = page.strokes.findIndex((s) => s.id === a);
-      if (j < 0) return false;
-      page.strokes.splice(j, 1);
+      const k = page.images.findIndex((m) => m.id === a);
+      if (j < 0 && k < 0) return false;
+      if (j >= 0) page.strokes.splice(j, 1);
+      if (k >= 0) page.images.splice(k, 1);
     } else {
       const [act] = page.undo.splice(i, 1);
-      if (act.k === "add") page.strokes = page.strokes.filter((s) => s.id !== act.s.id);
-      else page.strokes = [...act.prev, ...page.strokes];
+      this.revert(page, act);
       page.redo.push(act);
     }
-    if (pg === this.cur) this.rebuild();
-    this.onChange();
+    this.afterHistory(pg);
     return true;
   }
 
@@ -234,44 +505,50 @@ export class Board {
     const i = page.redo.findIndex((x) => x.id === a);
     if (i < 0) return false;
     const [act] = page.redo.splice(i, 1);
-    if (act.k === "add") page.strokes.push(act.s);
-    else { act.prev = page.strokes; page.strokes = []; }
+    this.reapply(page, act);
     page.undo.push(act);
-    if (pg === this.cur) this.rebuild();
-    this.onChange();
+    this.afterHistory(pg);
     return true;
   }
 
   clear(pg: number, a: string) {
     this.ensure(pg);
     const page = this.pages[pg];
-    if (page.strokes.length === 0) return;
-    page.undo.push({ id: a, k: "clear", prev: page.strokes });
-    page.strokes = []; page.redo = [];
-    if (pg === this.cur) this.rebuild();
-    this.onChange();
+    if (page.strokes.length === 0 && page.images.length === 0) return;
+    page.undo.push({ id: a, k: "clear", prev: page.strokes, prevImgs: page.images });
+    page.strokes = []; page.images = []; page.redo = [];
+    this.afterHistory(pg);
   }
 
   setBg(pg: number, bg: Bg) {
     this.ensure(pg);
     this.pages[pg].bg = bg;
     if (pg === this.cur) this.dirty();
-    this.onChange();
+    this.changed();
   }
 
   goto(n: number) {
     this.ensure(n);
     this.cur = Math.max(0, Math.min(n, this.pages.length - 1));
-    this.rebuild();
-    this.onChange();
+    this.selected = null;
+    const rv = this.followRemote ? this.remoteViews.get(this.cur) : undefined;
+    if (rv) this.page.view = { ...rv };
+    this.dirtyLayer();
+    this.emit("view"); this.changed();
   }
 
   addPage(at: number) {
     const bg = this.pages[Math.min(at - 1, this.pages.length - 1)]?.bg || "white";
-    this.pages.splice(Math.max(0, Math.min(at, this.pages.length)), 0, newPage(bg));
+    const i = Math.max(0, Math.min(at, this.pages.length));
+    this.pages.splice(i, 0, newPage(bg));
+    // Pages after the new one shift: so do the remembered pad views.
+    const rv = new Map<number, View>();
+    for (const [k, v] of this.remoteViews) rv.set(k >= i ? k + 1 : k, v);
+    this.remoteViews = rv;
     this.cur = Math.max(0, Math.min(at, this.pages.length - 1));
-    this.rebuild();
-    this.onChange();
+    this.selected = null;
+    this.dirtyLayer();
+    this.emit("view"); this.changed();
   }
 
   /** Apply an operation received from the other side. Returns false if it could not be applied. */
@@ -285,21 +562,30 @@ export class Board {
       case "bg": this.setBg(op.pg, op.bg); return true;
       case "goto": this.goto(op.n); return true;
       case "add": this.addPage(op.at); return true;
+      case "img": this.addImage(op.pg, op.im); return true;
+      case "im": return this.moveImage(op.pg, op.id, op.b, op.a, op.f);
+      case "idel": return this.deleteImage(op.pg, op.id, op.a) || true;
+      case "v":
+        this.remoteViews.set(op.pg, op.v);
+        if (this.followRemote && op.pg === this.cur) this.setView(op.v);
+        return true;
     }
   }
 
-  // ---------- full-state sync for a pad that joins late ----------
+  // ---------- full-state sync for a device that joins late ----------
   snapshot(): { cur: number; count: number; pages: SyncPage[] } {
-    return { cur: this.cur, count: this.pages.length, pages: this.pages.map((p, n) => ({ n, bg: p.bg, strokes: p.strokes })) };
+    return { cur: this.cur, count: this.pages.length, pages: this.pages.map((p, n) => ({ n, bg: p.bg, strokes: p.strokes, images: p.images })) };
   }
 
   /** Start a fresh state of `count` pages; pages are then filled in by loadPage(). */
   resetTo(count: number, cur: number) {
-    this.pages = Array.from({ length: Math.max(1, count) }, () => newPage("white"));
+    const views = this.pages.map((p) => p.view);
+    this.pages = Array.from({ length: Math.max(1, count) }, (_, i) => ({ ...newPage("white"), view: views[i] || homeView() }));
     this.live.clear();
+    this.selected = null;
     this.cur = Math.max(0, Math.min(cur, this.pages.length - 1));
-    this.rebuild();
-    this.onChange();
+    this.dirtyLayer();
+    this.emit("view"); this.changed();
   }
 
   loadPage(sp: SyncPage, append: boolean) {
@@ -307,12 +593,26 @@ export class Board {
     const page = this.pages[sp.n];
     page.bg = sp.bg;
     page.strokes = append ? [...page.strokes, ...sp.strokes] : [...sp.strokes];
-    page.undo = page.strokes.map((s) => ({ id: s.id, k: "add" as const, s }));
+    const imgs = (sp.images || []).map((m) => ({ ...m }));
+    page.images = append ? [...page.images, ...imgs.filter((m) => !page.images.some((x) => x.id === m.id))] : imgs;
+    page.undo = [
+      ...page.images.map((img) => ({ id: img.id, k: "img" as const, img })),
+      ...page.strokes.map((s) => ({ id: s.id, k: "add" as const, s })),
+    ];
     page.redo = [];
-    if (sp.n === this.cur) this.rebuild();
-    this.onChange();
+    if (sp.n === this.cur) this.dirtyLayer();
+    this.emit("view"); this.changed();
   }
 
-  /** Is anything drawn on any page? */
-  hasInk() { return this.pages.some((p) => p.strokes.length > 0); }
+  /** Is anything drawn or placed on any page? */
+  hasInk() { return this.pages.some((p) => p.strokes.length > 0 || p.images.length > 0); }
+
+  /** Ids of images on any page whose pixels have not arrived. */
+  missingImages(): string[] {
+    const out: string[] = [];
+    for (const p of this.pages) for (const m of p.images) if (!this.imgData.has(m.id)) out.push(m.id);
+    return out;
+  }
 }
+
+export { boxOf };

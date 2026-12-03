@@ -5,7 +5,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import AdminShell from "@/components/AdminShell";
 import { createClient } from "@/lib/supabase/client";
 import { EDU, LOBBY, Peer, mediaError, newId, readMembers, roomTopic, type ChatMsg, type LiveInfo, type Member, type Signal } from "@/lib/liveClass";
-import { Board } from "@/lib/board";
+import { Board, OUT_H, OUT_W, SIDE_W } from "@/lib/board";
 import { BoardLink, type LinkPeer, type Pen } from "@/lib/boardSync";
 import { BoardSurface, BoardToolbar, defaultPen } from "@/components/BoardKit";
 
@@ -51,7 +51,10 @@ function Studio() {
   const [showPair, setShowPair] = useState(false);
   const [qr, setQr] = useState("");
   const [padUrl, setPadUrl] = useState("");
+  const [follow, setFollow] = useState(true);
   const boardRef = useRef<Board | null>(null);
+  const titleRef = useRef(""); titleRef.current = title;
+  const eduRef = useRef(""); eduRef.current = educator;
 
   const preview = useRef<HTMLVideoElement>(null);
   const speakerVideo = useRef<HTMLVideoElement>(null);
@@ -124,8 +127,12 @@ function Studio() {
     void import("qrcode").then((QR) => QR.toDataURL(padUrl, { margin: 1, width: 220, color: { dark: "#04222a", light: "#ffffff" } })).then(setQr).catch(() => {});
   }, [showPair, padUrl, qr]);
 
-  // Tell the pad which class it is writing for, and where the camera corner sits.
+  // Tell the pad which class it is writing for, and whether the board is the 4:3 "side" layout.
   useEffect(() => { link?.setMeta({ title: live ? title.trim() : "", cam: source === "boardcam" }); }, [link, live, title, source]);
+  // "Board + camera (side)": the board is 960x720 and the camera gets its own strip.
+  useEffect(() => { board?.setSize(source === "boardcam" ? SIDE_W : OUT_W, OUT_H); }, [board, source]);
+  // Follow the pad's view (pan / zoom on the phone moves the stream) while a pad is connected.
+  useEffect(() => { board?.setFollow(follow && pads.length > 0); }, [board, follow, pads.length]);
 
   async function allowDevices() {
     try {
@@ -213,23 +220,63 @@ function Studio() {
     return { track: t, label: "Board", stop: () => t.stop() };
   }
 
-  /** The board with the camera in the bottom-right corner. */
+  /**
+   * The board (960x720, left) with a dark side strip (320 px, right): the camera at the
+   * top, then the class and educator names. Nothing covers the writing area.
+   */
   function boardCamVideo(cam: MediaStreamTrack): Video {
     const b = boardRef.current;
     if (!b) { cam.stop(); throw new Error("The board is still loading. Try again in a moment."); }
+    b.setSize(SIDE_W, OUT_H);
     const cv = document.createElement("video"); cv.muted = true; cv.playsInline = true; cv.srcObject = new MediaStream([cam]); void cv.play();
     const canvas = document.createElement("canvas");
-    canvas.width = 1280; canvas.height = 720;
+    canvas.width = OUT_W; canvas.height = OUT_H;
     const g = canvas.getContext("2d")!;
+    const SX = SIDE_W, SW = OUT_W - SIDE_W, CW = SW - 24, CH = (CW * 3) / 4;
+    const wrap = (text: string, max: number, lines: number) => {
+      const out: string[] = [];
+      let line = "";
+      for (const word of text.split(/\s+/).filter(Boolean)) {
+        const t = line ? `${line} ${word}` : word;
+        if (g.measureText(t).width <= max || !line) line = t;
+        else { out.push(line); line = word; }
+        if (out.length === lines) break;
+      }
+      if (out.length < lines && line) out.push(line);
+      if (out.length === lines && g.measureText(out[lines - 1]).width > max) {
+        let l = out[lines - 1];
+        while (l.length > 1 && g.measureText(`${l}…`).width > max) l = l.slice(0, -1);
+        out[lines - 1] = `${l}…`;
+      }
+      return out;
+    };
     const draw = () => {
       b.render();
-      g.drawImage(b.canvas, 0, 0, 1280, 720);
+      g.drawImage(b.canvas, 0, 0, SIDE_W, OUT_H);
+      // Side strip.
+      g.fillStyle = "#0b1118"; g.fillRect(SX, 0, SW, OUT_H);
+      g.fillStyle = "rgba(34,211,238,.35)"; g.fillRect(SX, 0, 2, OUT_H);
+      const x = SX + 12, y = 12;
+      g.fillStyle = "#05070f"; g.fillRect(x, y, CW, CH);
       if (cv.videoWidth) {
-        const w = 300, h = (300 * cv.videoHeight) / cv.videoWidth;
-        const x = 1280 - w - 20, y = 720 - h - 20;
-        g.fillStyle = "#f2c46d"; g.fillRect(x - 3, y - 3, w + 6, h + 6);
-        g.drawImage(cv, x, y, w, h);
+        // Cover-fit the camera into the 4:3 box.
+        const k = Math.max(CW / cv.videoWidth, CH / cv.videoHeight);
+        const sw = CW / k, sh = CH / k;
+        g.drawImage(cv, (cv.videoWidth - sw) / 2, (cv.videoHeight - sh) / 2, sw, sh, x, y, CW, CH);
       }
+      g.strokeStyle = "rgba(242,196,109,.85)"; g.lineWidth = 2; g.strokeRect(x - 1, y - 1, CW + 2, CH + 2);
+      let ty = y + CH + 34;
+      g.textAlign = "left"; g.textBaseline = "alphabetic";
+      g.fillStyle = "#f43f5e"; g.beginPath(); g.arc(x + 6, ty - 6, 5, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#fda4af"; g.font = "600 14px system-ui, -apple-system, Segoe UI, sans-serif"; g.fillText("LIVE CLASS", x + 18, ty);
+      ty += 34;
+      g.fillStyle = "#e8f1f5"; g.font = "700 22px system-ui, -apple-system, Segoe UI, sans-serif";
+      for (const l of wrap(titleRef.current.trim() || "Live class", CW, 4)) { g.fillText(l, x, ty); ty += 28; }
+      ty += 10;
+      g.fillStyle = "#7fe7f2"; g.font = "500 17px system-ui, -apple-system, Segoe UI, sans-serif";
+      for (const l of wrap(eduRef.current.trim(), CW, 2)) { g.fillText(l, x, ty); ty += 22; }
+      g.fillStyle = "rgba(232,241,245,.35)"; g.font = "600 13px system-ui, -apple-system, Segoe UI, sans-serif";
+      g.fillText("StudAstra", x, OUT_H - 16);
     };
     draw();
     const url = URL.createObjectURL(new Blob(["setInterval(function(){postMessage(0)},33)"], { type: "text/javascript" }));
@@ -240,7 +287,7 @@ function Studio() {
   }
 
   async function buildVideo(src: Source, cam: string): Promise<Video> {
-    if (src === "board") { setSystemAudio(undefined); setShowBoard(true); return boardVideo(); }
+    if (src === "board") { setSystemAudio(undefined); setShowBoard(true); boardRef.current?.setSize(OUT_W, OUT_H); return boardVideo(); }
     if (src === "boardcam") {
       setSystemAudio(undefined); setShowBoard(true);
       return boardCamVideo(await openCamera(cam));
@@ -511,7 +558,7 @@ function Studio() {
               <option value="screen">Screen share</option>
               <option value="both">Screen + camera (picture-in-picture)</option>
               <option value="board">Board</option>
-              <option value="boardcam">Board + camera (corner)</option>
+              <option value="boardcam">Board + camera (side)</option>
             </select>
           </div>
           <div>
@@ -546,6 +593,11 @@ function Studio() {
         <div className="lv-bhead">
           <h3 className="lv-h">🖊️ Board</h3>
           <span className={`lv-pad ${pads.length ? "on" : ""}`}>{pads.length ? `📱 Writing pad connected${pads.length > 1 ? ` (${pads.length})` : ""}` : "No writing pad connected"}</span>
+          {pads.length > 0 && (
+            <label className="lv-follow" title="When on, panning / zooming on the phone or tablet moves what students see">
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow pad view
+            </label>
+          )}
           <span className="lv-grow" />
           <button type="button" className="ad-ghost" onClick={() => setShowPair((x) => !x)}>{showPair ? "Hide" : "📱 Connect phone / tablet"}</button>
           <button type="button" className="ad-ghost" onClick={() => setShowBoard((x) => !x)}>{showBoard ? "Hide board" : "Open board"}</button>
@@ -556,15 +608,18 @@ function Studio() {
             <div>
               <p><b>Write on your phone or tablet.</b> Scan this, or open the link on the device, and sign in with this same admin account. What you write there appears on this board, and this laptop keeps doing the camera / screen and the streaming.</p>
               <p className="lv-url"><a href={padUrl} target="_blank" rel="noreferrer">{padUrl}</a></p>
-              <p className="ad-meta">Pick “Board” or “Board + camera (corner)” as the video source so students see the writing. Tip: hold the device in landscape.</p>
+              <p className="ad-meta">Pick “Board” or “Board + camera (side)” as the video source so students see the writing. Tip: hold the device in landscape.</p>
             </div>
           </div>
         )}
         {showBoard && board && (
           <div className="lv-bbody">
-            <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} />
-            <BoardSurface board={board} link={link} pen={pen} camCorner={source === "boardcam"} />
-            {source !== "board" && source !== "boardcam" && <p className="ad-meta">Students don’t see the board yet. Switch the video source to “Board” or “Board + camera (corner)” — you can switch while live.</p>}
+            <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
+            <div className="lv-bwrap" style={{ maxWidth: `calc(72vh * ${(source === "boardcam" ? SIDE_W : OUT_W) / OUT_H})` }}>
+              <BoardSurface board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
+            </div>
+            <p className="ad-meta">Students see exactly this view. Scroll to pan, Ctrl + scroll (or pinch) to zoom, hold Space and drag to move around. Paste (Ctrl+V) or drop a screenshot to add it; pick 🖱️ Select to move, resize (corner) or delete it.</p>
+            {source !== "board" && source !== "boardcam" && <p className="ad-meta">Students don’t see the board yet. Switch the video source to “Board” or “Board + camera (side)” — you can switch while live.</p>}
           </div>
         )}
       </div>
@@ -661,5 +716,7 @@ const css = `
 .lv-pair p{margin:0 0 8px;font-size:14px;line-height:1.45}
 .lv-url a{color:#7fe7f2;word-break:break-all}
 .lv-bbody{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.lv-bwrap{width:100%;margin:0 auto}
+.lv-follow{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:rgba(232,241,245,.8);cursor:pointer}
 @media(max-width:860px){.lv-grid{grid-template-columns:1fr}.lv-pair{flex-direction:column;align-items:flex-start}}
 `;

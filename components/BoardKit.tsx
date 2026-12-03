@@ -1,31 +1,50 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { BH, BW, Board, COLORS, Q, SIZES, bid, type Bg, type Tool } from "@/lib/board";
-import { boardAction, type BoardLink, type Pen } from "@/lib/boardSync";
+import { Board, COLORS, SIZES, bid, isDraw, r1, type Bg, type Box, type DrawTool, type Tool, type View } from "@/lib/board";
+import { addImageFile, boardAction, type BoardLink, type Pen } from "@/lib/boardSync";
 
-/** Re-render whenever the board's pages / page / background change. */
-export function useBoardVersion(board: Board | null) {
-  const [v, setV] = useState(0);
+/** Re-render whenever the board's content / page / view changes. */
+export function useBoardVersion(board: Board | null, withView = false) {
+  const [, setV] = useState(0);
   useEffect(() => {
     if (!board) return;
-    board.onChange = () => setV((x) => x + 1);
-    return () => { board.onChange = () => {}; };
-  }, [board]);
-  return v;
+    return board.subscribe((e) => { if (e === "change" || withView) setV((x) => x + 1); });
+  }, [board, withView]);
 }
+
+const typing = (t: EventTarget | null) => {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+};
 
 /**
  * The drawing surface. Shows the board's own canvas (the same one the studio streams)
- * and turns pointer input into strokes. Palm-friendly: once a stylus is seen, finger
- * touches are ignored; a second finger cancels a finger stroke instead of drawing.
+ * and turns input into strokes, pans / zooms and image moves.
+ *
+ * Touch: with a stylus in use, one finger is ignored (palm) and two fingers pan / zoom;
+ * without a stylus, one finger draws and two fingers pan / zoom.
+ * Desktop: wheel pans, ctrl / pinch + wheel zooms, space + drag, middle or right drag,
+ * or the Hand tool pans. Image handles are DOM, so they never show in the stream.
  */
-export function BoardSurface({ board, link, pen, camCorner, className }: { board: Board; link: BoardLink | null; pen: Pen; camCorner?: boolean; className?: string }) {
+export function BoardSurface({ board, link, pen, setPen, onError, className }: { board: Board; link: BoardLink | null; pen: Pen; setPen?: (p: Pen) => void; onError?: (m: string) => void; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
+  const sel = useRef<HTMLDivElement>(null);
   const penRef = useRef(pen);
   penRef.current = pen;
   const linkRef = useRef(link);
   linkRef.current = link;
+  const setPenRef = useRef(setPen);
+  setPenRef.current = setPen;
+  const errRef = useRef(onError);
+  errRef.current = onError;
+  const [drag, setDrag] = useState(false);
+  const cursorRef = useRef<() => void>(() => {});
+  useBoardVersion(board, false);
+  useEffect(() => { cursorRef.current(); }, [pen.tool]);
+
+  // Leaving the select tool drops the selection.
+  useEffect(() => { if (pen.tool !== "select") board.select(null); }, [pen.tool, board]);
 
   useEffect(() => {
     const el = box.current;
@@ -35,22 +54,58 @@ export function BoardSurface({ board, link, pen, camCorner, className }: { board
     el.prepend(canvas);
     board.dirty();
 
-    let active: { pointer: number; type: string; id: string; lx: number; ly: number } | null = null;
-    let penSeen = false;
-    const touches = new Set<number>();
-    let blockTouch = false;
+    const addFile = async (f: Blob) => {
+      try {
+        await addImageFile(board, linkRef.current, f);
+        const P = penRef.current;
+        if (P.tool !== "select") setPenRef.current?.({ ...P, tool: "select", draw: isDraw(P.tool) ? P.tool : P.draw });
+      } catch (e) { errRef.current?.(e instanceof Error ? e.message : "Could not add that image."); }
+    };
 
-    const point = (e: PointerEvent): [number, number, number] => {
+    // ---------- selection overlay (DOM only) ----------
+    const drawSel = () => {
+      const o = sel.current;
+      if (!o) return;
+      const im = board.selected ? board.page.images.find((x) => x.id === board.selected) : null;
+      if (!im) { o.style.display = "none"; return; }
+      const [x0, y0] = board.toScreen(im.x, im.y);
+      const [x1, y1] = board.toScreen(im.x + im.w, im.y + im.h);
+      o.style.display = "block";
+      o.style.left = `${(x0 / board.W) * 100}%`;
+      o.style.top = `${(y0 / board.H) * 100}%`;
+      o.style.width = `${((x1 - x0) / board.W) * 100}%`;
+      o.style.height = `${((y1 - y0) / board.H) * 100}%`;
+    };
+    const unsub = board.subscribe(drawSel);
+    drawSel();
+
+    // ---------- input ----------
+    type Pt = { x: number; y: number };
+    let active: { pointer: number; type: string; id: string; lx: number; ly: number } | null = null;
+    let pan: { pointer: number; x: number; y: number; v: View } | null = null;
+    let move: { pointer: number; id: string; mode: "move" | "resize"; wx: number; wy: number; b0: Box; b: Box } | null = null;
+    let gesture: { a: number; b: number; mid: Pt; dist: number; v: View } | null = null;
+    let penSeen = false;
+    let blockTouch = false;
+    let space = false;
+    const touches = new Map<number, Pt>();
+
+    const px = (e: { clientX: number; clientY: number }): Pt => {
       const r = canvas.getBoundingClientRect();
-      const x = Math.round(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * Q);
-      const y = Math.round(Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) * Q);
+      return { x: ((e.clientX - r.left) * board.W) / r.width, y: ((e.clientY - r.top) * board.H) / r.height };
+    };
+    const scale = () => board.W / Math.max(1, canvas.getBoundingClientRect().width); // output px per CSS px
+    const point = (e: PointerEvent): [number, number, number] => {
+      const p = px(e);
+      const [x, y] = board.toWorld(p.x, p.y);
       const pr = e.pointerType === "pen" ? (e.pressure > 0 ? e.pressure : 0.5) : 0.5;
-      return [x, y, Math.round(pr * 100)];
+      return [r1(x), r1(y), Math.round(pr * 100)];
     };
     const emit = (op: { id: string; p: number[]; d?: 1; first?: boolean }) => {
       const P = penRef.current;
+      const tool: DrawTool = isDraw(P.tool) ? P.tool : "pen";
       const o = op.first
-        ? { t: "s" as const, id: op.id, pg: board.cur, tool: P.tool, c: P.color, w: P.size, p: op.p, ...(op.d ? { d: 1 as const } : {}) }
+        ? { t: "s" as const, id: op.id, pg: board.cur, tool, c: P.color, w: P.size, p: op.p, ...(op.d ? { d: 1 as const } : {}) }
         : { t: "s" as const, id: op.id, pg: board.cur, p: op.p, ...(op.d ? { d: 1 as const } : {}) };
       board.strokePoints(o);
       linkRef.current?.send(o);
@@ -61,73 +116,251 @@ export function BoardSurface({ board, link, pen, camCorner, className }: { board
       linkRef.current?.send({ t: "x", id: active.id });
       active = null;
     };
+    const endMove = () => {
+      if (!move) return;
+      const m = move; move = null;
+      const pg = board.cur;
+      if (m.b.some((v, i) => v !== m.b0[i])) {
+        const a = bid();
+        board.moveImage(pg, m.id, m.b, a, m.b0);
+        linkRef.current?.send({ t: "im", pg, id: m.id, b: m.b, a, f: m.b0 });
+      }
+    };
+    const cursor = () => {
+      const t = penRef.current.tool;
+      canvas.style.cursor = pan ? "grabbing" : space || t === "hand" ? "grab" : t === "select" ? "default" : "crosshair";
+    };
+    const startGesture = () => {
+      const ids = [...touches.keys()];
+      const A = touches.get(ids[0])!, B = touches.get(ids[1])!;
+      gesture = { a: ids[0], b: ids[1], mid: { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 }, dist: Math.max(10, Math.hypot(A.x - B.x, A.y - B.y)), v: { ...board.view } };
+    };
 
     const down = (e: PointerEvent) => {
-      if (e.pointerType === "mouse" && e.button !== 0) return;
-      if (e.pointerType === "pen") { penSeen = true; if (active && active.type === "touch") cancel(); }
+      const p = px(e);
+      const tool = penRef.current.tool;
       if (e.pointerType === "touch") {
-        touches.add(e.pointerId);
-        if (penSeen) return; // palm / finger while a stylus is in use
-        if (touches.size > 1) { blockTouch = true; if (active?.type === "touch") cancel(); return; }
+        touches.set(e.pointerId, p);
+        if (touches.size >= 2) {
+          // Two fingers: pan / zoom (never draw).
+          if (active?.type === "touch") cancel();
+          if (pan && touches.has(pan.pointer)) pan = null;
+          if (move && touches.has(move.pointer)) endMove();
+          blockTouch = true;
+          startGesture();
+          e.preventDefault();
+          return;
+        }
         if (blockTouch) return;
+        if (penSeen && tool !== "hand" && tool !== "select") return; // palm / finger while a stylus is in use
       }
-      if (active) return;
+      if (e.pointerType === "pen") { penSeen = true; if (active && active.type === "touch") cancel(); }
+      if (active || pan || move) return;
+      const mousePan = e.pointerType === "mouse" && (e.button === 1 || e.button === 2 || (e.button === 0 && space));
+      if (e.pointerType === "mouse" && e.button !== 0 && !mousePan) return;
       e.preventDefault();
       try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-      const [x, y, p] = point(e);
-      active = { pointer: e.pointerId, type: e.pointerType, id: bid(), lx: x, ly: y };
-      emit({ id: active.id, p: [x, y, p], first: true });
+      if (mousePan || tool === "hand") { pan = { pointer: e.pointerId, x: p.x, y: p.y, v: { ...board.view } }; cursor(); return; }
+      if (tool === "select") {
+        const [wx, wy] = board.toWorld(p.x, p.y);
+        const cur = board.selected ? board.page.images.find((x) => x.id === board.selected) : null;
+        if (cur) {
+          const [hx, hy] = board.toScreen(cur.x + cur.w, cur.y + cur.h);
+          const r = 22 * scale();
+          if (Math.abs(p.x - hx) <= r && Math.abs(p.y - hy) <= r) {
+            move = { pointer: e.pointerId, id: cur.id, mode: "resize", wx, wy, b0: [cur.x, cur.y, cur.w, cur.h], b: [cur.x, cur.y, cur.w, cur.h] };
+            return;
+          }
+        }
+        const hit = board.imageAt(wx, wy);
+        if (hit) {
+          board.select(hit.id);
+          move = { pointer: e.pointerId, id: hit.id, mode: "move", wx, wy, b0: [hit.x, hit.y, hit.w, hit.h], b: [hit.x, hit.y, hit.w, hit.h] };
+        } else {
+          board.select(null);
+          pan = { pointer: e.pointerId, x: p.x, y: p.y, v: { ...board.view } };
+          cursor();
+        }
+        return;
+      }
+      const [x, y, pr] = point(e);
+      active = { pointer: e.pointerId, type: e.pointerType, id: bid(), lx: p.x, ly: p.y };
+      emit({ id: active.id, p: [x, y, pr], first: true });
     };
-    const move = (e: PointerEvent) => {
+
+    const moveH = (e: PointerEvent) => {
+      if (e.pointerType === "touch" && touches.has(e.pointerId)) touches.set(e.pointerId, px(e));
+      if (gesture && (e.pointerId === gesture.a || e.pointerId === gesture.b)) {
+        e.preventDefault();
+        const A = touches.get(gesture.a), B = touches.get(gesture.b);
+        if (!A || !B) return;
+        const mid = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+        const dist = Math.max(10, Math.hypot(A.x - B.x, A.y - B.y));
+        const g0 = gesture.v;
+        const z = Math.max(0.1, Math.min(8, g0.z * (dist / gesture.dist)));
+        const wx = g0.cx + (gesture.mid.x - board.W / 2) / g0.z;
+        const wy = g0.cy + (gesture.mid.y - board.H / 2) / g0.z;
+        board.setView({ cx: wx - (mid.x - board.W / 2) / z, cy: wy - (mid.y - board.H / 2) / z, z }, true);
+        return;
+      }
+      if (pan && e.pointerId === pan.pointer) {
+        e.preventDefault();
+        const p = px(e);
+        board.setView({ cx: pan.v.cx - (p.x - pan.x) / pan.v.z, cy: pan.v.cy - (p.y - pan.y) / pan.v.z, z: pan.v.z }, true);
+        return;
+      }
+      if (move && e.pointerId === move.pointer) {
+        e.preventDefault();
+        const p = px(e);
+        const [wx, wy] = board.toWorld(p.x, p.y);
+        const [x, y, w, h] = move.b0;
+        if (move.mode === "move") move.b = [r1(x + wx - move.wx), r1(y + wy - move.wy), w, h];
+        else {
+          const nw = Math.max(24 / board.view.z, w + (wx - move.wx));
+          move.b = [x, y, r1(nw), r1((nw * h) / w)];
+        }
+        board.moveImage(board.cur, move.id, move.b);
+        linkRef.current?.send({ t: "im", pg: board.cur, id: move.id, b: move.b });
+        return;
+      }
       if (!active || e.pointerId !== active.pointer) return;
       e.preventDefault();
       const evs = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
       const list = evs.length ? evs : [e];
       const pts: number[] = [];
       for (const ev of list) {
-        const [x, y, p] = point(ev);
-        // Skip points closer than ~1 board pixel: smoother lines, smaller messages.
-        if (Math.abs(x - active.lx) * BW / Q < 1.2 && Math.abs(y - active.ly) * BH / Q < 1.2) continue;
-        active.lx = x; active.ly = y;
-        pts.push(x, y, p);
+        const p = px(ev);
+        // Skip points closer than ~1 output pixel: smoother lines, smaller messages.
+        if (Math.abs(p.x - active.lx) < 1.2 && Math.abs(p.y - active.ly) < 1.2) continue;
+        active.lx = p.x; active.ly = p.y;
+        pts.push(...point(ev));
       }
       if (pts.length) emit({ id: active.id, p: pts });
     };
+
     const up = (e: PointerEvent) => {
-      if (e.pointerType === "touch") { touches.delete(e.pointerId); if (touches.size === 0) blockTouch = false; }
+      if (e.pointerType === "touch") {
+        touches.delete(e.pointerId);
+        if (gesture && (e.pointerId === gesture.a || e.pointerId === gesture.b)) {
+          gesture = null;
+          if (touches.size >= 2) startGesture();
+        }
+        if (touches.size === 0) blockTouch = false;
+      }
+      if (pan && e.pointerId === pan.pointer) { pan = null; cursor(); return; }
+      if (move && e.pointerId === move.pointer) { endMove(); return; }
       if (!active || e.pointerId !== active.pointer) return;
       const id = active.id;
       active = null;
       emit({ id, p: [], d: 1 });
     };
 
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      if (e.ctrlKey || e.metaKey) {
+        const p = px(e);
+        board.zoomAt(Math.exp(-e.deltaY * k * 0.0025 * (e.ctrlKey && Math.abs(e.deltaY) < 40 ? 4 : 1)), p.x, p.y);
+      } else {
+        const s = scale();
+        const dx = (e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX) * k * s;
+        const dy = (e.shiftKey && !e.deltaX ? 0 : e.deltaY) * k * s;
+        board.panBy(dx, dy);
+      }
+    };
+
+    // Keys act when nothing else has focus, or focus is on the board / its toolbar.
+    const ours = (t: EventTarget | null) => {
+      const n = t as HTMLElement | null;
+      return !n || n === document.body || n === document.documentElement || el.contains(n) || !!n.closest?.(".bk-bar");
+    };
+    const keydown = (e: KeyboardEvent) => {
+      if (typing(e.target) || !ours(e.target)) return;
+      if (e.code === "Space") { if (!space) { space = true; cursor(); } e.preventDefault(); return; }
+      if ((e.key === "Delete" || e.key === "Backspace") && board.selected) { e.preventDefault(); boardAction(board, linkRef.current, { k: "delimg" }); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); boardAction(board, linkRef.current, { k: e.shiftKey ? "redo" : "undo" }); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); boardAction(board, linkRef.current, { k: "redo" }); }
+    };
+    const keyup = (e: KeyboardEvent) => { if (e.code === "Space") { space = false; cursor(); } };
+
+    const paste = (e: ClipboardEvent) => {
+      if (typing(e.target)) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const it of items) {
+        if (it.kind === "file" && it.type.startsWith("image/")) {
+          const f = it.getAsFile();
+          if (f) { e.preventDefault(); void addFile(f); return; }
+        }
+      }
+    };
+    const dragOver = (e: DragEvent) => {
+      if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setDrag(true);
+    };
+    const dragLeave = () => setDrag(false);
+    const drop = (e: DragEvent) => {
+      setDrag(false);
+      const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+      if (!files.length) return;
+      e.preventDefault();
+      for (const f of files) void addFile(f);
+    };
+
     canvas.addEventListener("pointerdown", down);
-    canvas.addEventListener("pointermove", move);
+    canvas.addEventListener("pointermove", moveH);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
+    canvas.addEventListener("wheel", wheel, { passive: false });
     const noMenu = (e: Event) => e.preventDefault();
     canvas.addEventListener("contextmenu", noMenu);
-    // iOS Safari: stop the page scrolling / magnifier while writing.
+    // iOS Safari: stop the page scrolling / zooming / magnifier while writing.
     const noTouch = (e: TouchEvent) => e.preventDefault();
     canvas.addEventListener("touchstart", noTouch, { passive: false });
     canvas.addEventListener("touchmove", noTouch, { passive: false });
+    const noGesture = (e: Event) => e.preventDefault();
+    el.addEventListener("gesturestart", noGesture);
+    el.addEventListener("dragover", dragOver);
+    el.addEventListener("dragleave", dragLeave);
+    el.addEventListener("drop", drop);
+    window.addEventListener("keydown", keydown);
+    window.addEventListener("keyup", keyup);
+    window.addEventListener("paste", paste);
+    cursor();
+    cursorRef.current = cursor;
     return () => {
-      cancel();
+      cancel(); endMove();
+      unsub();
+      cursorRef.current = () => {};
       canvas.removeEventListener("pointerdown", down);
-      canvas.removeEventListener("pointermove", move);
+      canvas.removeEventListener("pointermove", moveH);
       canvas.removeEventListener("pointerup", up);
       canvas.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("wheel", wheel);
       canvas.removeEventListener("contextmenu", noMenu);
       canvas.removeEventListener("touchstart", noTouch);
       canvas.removeEventListener("touchmove", noTouch);
+      el.removeEventListener("gesturestart", noGesture);
+      el.removeEventListener("dragover", dragOver);
+      el.removeEventListener("dragleave", dragLeave);
+      el.removeEventListener("drop", drop);
+      window.removeEventListener("keydown", keydown);
+      window.removeEventListener("keyup", keyup);
+      window.removeEventListener("paste", paste);
       if (canvas.parentElement === el) el.removeChild(canvas);
     };
   }, [board]);
 
   return (
-    <div ref={box} className={`bk-surface ${className || ""}`}>
+    <div ref={box} className={`bk-surface ${drag ? "drag" : ""} ${className || ""}`} style={{ aspectRatio: `${board.W} / ${board.H}` }}>
       <style>{surfaceCss}</style>
-      {camCorner && <div className="bk-cam" aria-hidden="true">camera</div>}
+      <div ref={sel} className="bk-sel" style={{ display: "none" }}>
+        <i className="bk-h" aria-hidden="true" />
+        <button type="button" className="bk-x" aria-label="Delete image" title="Delete image" onPointerDown={(e) => e.stopPropagation()} onClick={() => boardAction(board, linkRef.current, { k: "delimg" })}>✕</button>
+      </div>
+      {drag && <div className="bk-drop">Drop image to add it to the board</div>}
     </div>
   );
 }
@@ -136,52 +369,82 @@ const TOOLS: { t: Tool; label: string; icon: string }[] = [
   { t: "pen", label: "Pen", icon: "✏️" },
   { t: "hl", label: "Highlighter", icon: "🖍️" },
   { t: "eraser", label: "Eraser", icon: "🧽" },
+  { t: "select", label: "Select / move image", icon: "🖱️" },
+  { t: "hand", label: "Hand (pan)", icon: "✋" },
 ];
 
-export function BoardToolbar({ board, link, pen, setPen, big }: { board: Board; link: BoardLink | null; pen: Pen; setPen: (p: Pen) => void; big?: boolean }) {
-  useBoardVersion(board);
+export function BoardToolbar({ board, link, pen, setPen, big, onError }: { board: Board; link: BoardLink | null; pen: Pen; setPen: (p: Pen) => void; big?: boolean; onError?: (m: string) => void }) {
+  useBoardVersion(board, true);
   const page = board.page;
+  const file = useRef<HTMLInputElement>(null);
+  const cam = useRef<HTMLInputElement>(null);
   const act = (a: Parameters<typeof boardAction>[2]) => boardAction(board, link, a);
+  const drawTool: DrawTool = isDraw(pen.tool) ? pen.tool : pen.draw || "pen";
   const pick = (tool: Tool) => {
+    if (!isDraw(tool)) { setPen({ ...pen, tool, draw: drawTool }); return; }
     const sizes = SIZES[tool];
-    const idx = Math.max(0, SIZES[pen.tool].indexOf(pen.size));
+    const idx = Math.max(0, SIZES[drawTool].indexOf(pen.size));
     let color = pen.color;
-    if (tool === "hl" && pen.tool !== "hl") color = "#facc15";
-    if (tool === "pen" && pen.tool === "hl") color = page.bg === "black" ? "#ffffff" : "#111827";
-    setPen({ tool, color, size: sizes[Math.min(idx, sizes.length - 1)] });
+    if (tool === "hl" && drawTool !== "hl") color = "#facc15";
+    if (tool === "pen" && drawTool === "hl") color = page.bg === "black" ? "#ffffff" : "#111827";
+    setPen({ tool, color, size: sizes[Math.min(idx, sizes.length - 1)], draw: tool });
   };
   const setBg = (bg: Bg) => {
     act({ k: "bg", bg });
     // Keep the pen readable on the new background.
-    if (pen.tool === "pen" && bg === "black" && pen.color === "#111827") setPen({ ...pen, color: "#ffffff" });
-    if (pen.tool === "pen" && bg !== "black" && pen.color === "#ffffff") setPen({ ...pen, color: "#111827" });
+    if (drawTool === "pen" && bg === "black" && pen.color === "#111827") setPen({ ...pen, color: "#ffffff" });
+    if (drawTool === "pen" && bg !== "black" && pen.color === "#ffffff") setPen({ ...pen, color: "#111827" });
   };
+  const onFiles = async (fl: FileList | null) => {
+    for (const f of [...(fl || [])]) {
+      try { await addImageFile(board, link, f); setPen({ ...pen, tool: "select", draw: drawTool }); }
+      catch (e) { onError?.(e instanceof Error ? e.message : "Could not add that image."); }
+    }
+    if (file.current) file.current.value = "";
+    if (cam.current) cam.current.value = "";
+  };
+  const zoomBy = (k: number) => board.zoomAt(k);
   return (
     <div className={`bk-bar ${big ? "big" : ""}`}>
       <style>{barCss}</style>
       <div className="bk-grp">
         {TOOLS.map((t) => (
-          <button key={t.t} type="button" title={t.label} aria-label={t.label} aria-pressed={pen.tool === t.t} className={pen.tool === t.t ? "on" : ""} onClick={() => pick(t.t)}>{t.icon}{big ? "" : <span> {t.label}</span>}</button>
+          <button key={t.t} type="button" title={t.label} aria-label={t.label} aria-pressed={pen.tool === t.t} className={pen.tool === t.t ? "on" : ""} onClick={() => pick(t.t)}>{t.icon}{big ? "" : <span> {t.label.split(" ")[0]}</span>}</button>
         ))}
       </div>
-      {pen.tool !== "eraser" && (
+      {isDraw(pen.tool) && pen.tool !== "eraser" && (
         <div className="bk-grp">
           {COLORS.map((c) => (
             <button key={c} type="button" aria-label={`Colour ${c}`} aria-pressed={pen.color === c} className={`bk-sw ${pen.color === c ? "on" : ""}`} style={{ background: c }} onClick={() => setPen({ ...pen, color: c })} />
           ))}
         </div>
       )}
+      {isDraw(pen.tool) && (
+        <div className="bk-grp">
+          {SIZES[pen.tool].map((s, i) => (
+            <button key={s} type="button" aria-label={`Size ${i + 1}`} aria-pressed={pen.size === s} className={pen.size === s ? "on" : ""} onClick={() => setPen({ ...pen, size: s })}>
+              <i className="bk-dot" style={{ width: 4 + i * 4, height: 4 + i * 4 }} />
+            </button>
+          ))}
+        </div>
+      )}
       <div className="bk-grp">
-        {SIZES[pen.tool].map((s, i) => (
-          <button key={s} type="button" aria-label={`Size ${i + 1}`} aria-pressed={pen.size === s} className={pen.size === s ? "on" : ""} onClick={() => setPen({ ...pen, size: s })}>
-            <i className="bk-dot" style={{ width: 4 + i * 4, height: 4 + i * 4 }} />
-          </button>
-        ))}
+        <button type="button" title="Add image (or paste / drop one on the board)" aria-label="Add image" onClick={() => file.current?.click()}>🖼️{big ? "" : <span> Image</span>}</button>
+        {big && <button type="button" title="Take a photo" aria-label="Take a photo" onClick={() => cam.current?.click()}>📷</button>}
+        {board.selected && <button type="button" title="Delete selected image" aria-label="Delete selected image" onClick={() => act({ k: "delimg" })}>❌</button>}
+        <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => void onFiles(e.target.files)} />
+        <input ref={cam} type="file" accept="image/*" capture="environment" hidden onChange={(e) => void onFiles(e.target.files)} />
       </div>
       <div className="bk-grp">
-        <button type="button" title="Undo" aria-label="Undo" disabled={!board.topUndo()} onClick={() => act({ k: "undo" })}>↶</button>
-        <button type="button" title="Redo" aria-label="Redo" disabled={!board.topRedo()} onClick={() => act({ k: "redo" })}>↷</button>
-        <button type="button" title="Clear page" aria-label="Clear page" disabled={page.strokes.length === 0} onClick={() => { if (confirm("Clear this page?")) act({ k: "clear" }); }}>🗑️</button>
+        <button type="button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!board.topUndo()} onClick={() => act({ k: "undo" })}>↶</button>
+        <button type="button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled={!board.topRedo()} onClick={() => act({ k: "redo" })}>↷</button>
+        <button type="button" title="Clear page" aria-label="Clear page" disabled={page.strokes.length === 0 && page.images.length === 0} onClick={() => { if (confirm("Clear this page?")) act({ k: "clear" }); }}>🗑️</button>
+      </div>
+      <div className="bk-grp">
+        <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>－</button>
+        <button type="button" className="bk-zoom" title="Reset to 100%" aria-label="Reset view to 100%" onClick={() => board.resetView()}>{Math.round(board.view.z * 100)}%</button>
+        <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>＋</button>
+        <button type="button" title="Fit everything on this page" aria-label="Fit content" onClick={() => board.fitContent()}>⤢{big ? "" : <span> Fit</span>}</button>
       </div>
       <div className="bk-grp">
         <button type="button" aria-label="Previous page" disabled={board.cur === 0} onClick={() => act({ k: "prev" })}>◀</button>
@@ -198,12 +461,16 @@ export function BoardToolbar({ board, link, pen, setPen, big }: { board: Board; 
   );
 }
 
-export const defaultPen: Pen = { tool: "pen", color: COLORS[0], size: SIZES.pen[1] };
+export const defaultPen: Pen = { tool: "pen", color: COLORS[0], size: SIZES.pen[1], draw: "pen" };
 
 const surfaceCss = `
-.bk-surface{position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#fff;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.bk-surface{position:relative;width:100%;border-radius:12px;overflow:hidden;background:#fff;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overscroll-behavior:contain}
+.bk-surface.drag{outline:3px dashed #22d3ee;outline-offset:-3px}
 .bk-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
-.bk-cam{position:absolute;right:${(20 / BW) * 100}%;bottom:${(20 / BH) * 100}%;width:${(300 / BW) * 100}%;aspect-ratio:16/9;border:2px dashed rgba(242,196,109,.9);border-radius:6px;display:grid;place-items:center;font-size:11px;color:rgba(160,120,40,.9);pointer-events:none;background:rgba(242,196,109,.08)}
+.bk-sel{position:absolute;border:2px solid #22d3ee;box-shadow:0 0 0 1px rgba(4,34,42,.5);pointer-events:none;box-sizing:border-box}
+.bk-h{position:absolute;right:-9px;bottom:-9px;width:16px;height:16px;border-radius:4px;background:#22d3ee;border:2px solid #04222a;cursor:nwse-resize}
+.bk-x{position:absolute;right:-14px;top:-14px;width:28px;height:28px;border-radius:50%;border:2px solid #fff;background:#ef4444;color:#fff;font-size:13px;line-height:1;cursor:pointer;pointer-events:auto;display:grid;place-items:center;padding:0}
+.bk-drop{position:absolute;inset:0;display:grid;place-items:center;background:rgba(34,211,238,.12);color:#04222a;font-weight:600;pointer-events:none}
 `;
 
 const barCss = `
@@ -217,12 +484,14 @@ const barCss = `
 .bk-bar .bk-sw.on{border-color:#22d3ee;box-shadow:0 0 0 2px rgba(34,211,238,.4)}
 .bk-dot{display:block;border-radius:50%;background:#e8f1f5}
 .bk-pg{font-size:13px;min-width:38px;text-align:center;color:rgba(232,241,245,.8)}
+.bk-bar .bk-zoom{font-size:12px;min-width:48px}
 .bk-bar .bk-bg{min-width:28px;width:28px;height:28px;padding:0;border-radius:7px;border:2px solid rgba(255,255,255,.25)}
 .bk-bg.white{background:#fff}.bk-bg.black{background:#0b0f14}
 .bk-bg.grid{background-color:#fff;background-image:linear-gradient(rgba(37,99,235,.45) 1px,transparent 1px),linear-gradient(90deg,rgba(37,99,235,.45) 1px,transparent 1px);background-size:7px 7px}
 .bk-bar .bk-bg.on{border-color:#22d3ee}
 .bk-bar.big{gap:10px}
 .bk-bar.big button{min-width:46px;height:46px;font-size:20px;border-radius:12px}
+.bk-bar.big .bk-zoom{font-size:14px;min-width:56px}
 .bk-bar.big .bk-sw{min-width:34px;width:34px;height:34px}
 .bk-bar.big .bk-bg{min-width:36px;width:36px;height:36px}
 `;
