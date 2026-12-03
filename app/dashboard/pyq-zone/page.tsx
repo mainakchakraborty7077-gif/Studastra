@@ -13,8 +13,9 @@ type Question = {
   topic: string | null; paper: string | null; prompt: string; options: string[];
   question_type: string; source_url: string | null; source_name: string; question_number: number;
   answer: string | number | null; explanation?: string; source_page?: number;
-  image?: string; image_w?: number; image_h?: number;
+  image?: string; image_w?: number; image_h?: number; out_of_syllabus?: boolean;
 };
+const subjects = ["Physics", "Chemistry"] as const;
 
 const exams = ["JEE Main", "JEE Advanced"] as const;
 const yearRanges = [1, 5, 10, 15, 20, 25];
@@ -56,6 +57,7 @@ export default function PyqZonePage() {
   const router = useRouter();
   const [items, setItems] = useState<Question[]>([]);
   const [exam, setExam] = useState<(typeof exams)[number]>("JEE Main");
+  const [subject, setSubject] = useState<(typeof subjects)[number]>("Physics");
   const [chapter, setChapter] = useState("All chapters");
   const [yearRange, setYearRange] = useState<number | null>(null);
   const [year, setYear] = useState("All years");
@@ -72,7 +74,7 @@ export default function PyqZonePage() {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) { router.replace("/auth"); return; }
         const indexResponse = await fetch("/pyq-data/index.json", { cache: "no-store" });
-        if (!indexResponse.ok) throw new Error("The Chemistry PYQ files are not available yet.");
+        if (!indexResponse.ok) throw new Error("The PYQ files are not available yet.");
         const index = await indexResponse.json() as { files: string[] };
         const responses = await Promise.all(index.files.map(file => fetch(`/pyq-data/${file}`).then(response => {
           if (!response.ok) throw new Error(`Could not load ${file}.`);
@@ -89,18 +91,18 @@ export default function PyqZonePage() {
     return () => { active = false; };
   }, [router]);
 
-  useEffect(() => { setVisibleCount(50); }, [exam, chapter, year, yearRange, search]);
+  useEffect(() => { setVisibleCount(50); }, [exam, subject, chapter, year, yearRange, search]);
 
-  const years = useMemo(() => [...new Set(items.filter(q => q.exam === exam).map(q => q.year))].sort((a, b) => b - a), [items, exam]);
+  const years = useMemo(() => [...new Set(items.filter(q => q.exam === exam && q.subject === subject).map(q => q.year))].sort((a, b) => b - a), [items, exam, subject]);
   const chapterCounts = useMemo(() => items.reduce((counts, q) => {
-    if (q.exam === exam && q.topic) counts.set(q.topic, (counts.get(q.topic) || 0) + 1);
+    if (q.exam === exam && q.subject === subject && q.topic) counts.set(q.topic, (counts.get(q.topic) || 0) + 1);
     return counts;
-  }, new Map<string, number>()), [items, exam]);
+  }, new Map<string, number>()), [items, exam, subject]);
   const chapters = useMemo(() => [...chapterCounts.keys()].sort(), [chapterCounts]);
   const filtered = useMemo(() => {
     const cutoff = yearRange ? new Date().getFullYear() - yearRange + 1 : null;
-    return items.filter(q => q.exam === exam && (chapter === "All chapters" || q.topic === chapter) && (year === "All years" || String(q.year) === year) && (cutoff === null || q.year >= cutoff) && (!search || `${q.prompt} ${q.topic || ""} ${q.subject}`.toLowerCase().includes(search.toLowerCase())));
-  }, [items, exam, chapter, year, yearRange, search]);
+    return items.filter(q => q.exam === exam && q.subject === subject && (chapter === "All chapters" || q.topic === chapter) && (year === "All years" || String(q.year) === year) && (cutoff === null || q.year >= cutoff) && (!search || `${q.prompt} ${q.topic || ""} ${q.subject}`.toLowerCase().includes(search.toLowerCase())));
+  }, [items, exam, subject, chapter, year, yearRange, search]);
 
   function reveal(questionId: string) { setOpen(open === questionId ? null : questionId); }
 
@@ -114,10 +116,11 @@ export default function PyqZonePage() {
         <div className="solar" aria-hidden="true"><i className="ring ring-one"/><i className="ring ring-two"/><i className="sun"><Atom size={25}/></i><i className="planet planet-a"/><i className="planet planet-b"/><i className="planet planet-c"/></div>
       </div>
       <div className="exam-tabs" role="tablist" aria-label="Choose exam">{exams.map((x, n) => <button key={x} role="tab" aria-selected={exam === x} className={exam === x ? "selected" : ""} onClick={() => { setExam(x); setYear("All years"); }}><span className="tab-orbit">{n === 0 ? "◉" : "✦"}</span>{x}<small>{x === "JEE Main" ? "01" : "02"}</small></button>)}</div>
-      <section className="chapter-section" aria-label="Choose a Chemistry chapter">
-        <div className="chapter-heading"><div><span>STUDY BY CHAPTER</span><h2>Chemistry chapters</h2></div><small>{chapters.length} chapters</small></div>
+      <div className="subject-tabs" role="tablist" aria-label="Choose subject">{subjects.map(x => <button key={x} role="tab" aria-selected={subject === x} className={subject === x ? "selected" : ""} onClick={() => { setSubject(x); setChapter("All chapters"); setYear("All years"); }}>{x === "Physics" ? "⚛ " : "⚗ "}{x}<small>{items.filter(q => q.exam === exam && q.subject === x).length}</small></button>)}</div>
+      <section className="chapter-section" aria-label={`Choose a ${subject} chapter`}>
+        <div className="chapter-heading"><div><span>STUDY BY CHAPTER</span><h2>{subject} chapters</h2></div><small>{chapters.length} chapters</small></div>
         <div className="chapter-grid">
-          <button className={`chapter-card all-chapters ${chapter === "All chapters" ? "selected" : ""}`} aria-pressed={chapter === "All chapters"} onClick={() => setChapter("All chapters")}><b>All chapters</b><span>{items.filter(q => q.exam === exam).length} questions</span></button>
+          <button className={`chapter-card all-chapters ${chapter === "All chapters" ? "selected" : ""}`} aria-pressed={chapter === "All chapters"} onClick={() => setChapter("All chapters")}><b>All chapters</b><span>{items.filter(q => q.exam === exam && q.subject === subject).length} questions</span></button>
           {chapters.map(name => <button key={name} className={`chapter-card ${chapter === name ? "selected" : ""}`} aria-pressed={chapter === name} onClick={() => setChapter(name)}><b>{name}</b><span>{chapterCounts.get(name)} questions</span></button>)}
         </div>
       </section>
@@ -130,7 +133,7 @@ export default function PyqZonePage() {
       {status && <div className="empty"><div className="empty-icon"><CircleHelp size={24}/></div><h2>Your archive is taking shape</h2><p>{status}</p><a className="source-link" href="https://my.newtonschool.co/study-buddy" target="_blank" rel="noreferrer">Open Newton School Study Buddy <ArrowUpRight size={16}/></a></div>}
       {!status && filtered.length === 0 && <div className="empty"><div className="empty-icon"><Orbit size={25}/></div><h2>{items.length === 0 ? "New questions are coming soon" : "No questions in this orbit yet"}</h2><p>{items.length === 0 ? "Fresh PYQs are being added. Check back soon!" : "Try another chapter or year."}</p></div>}
       {!status && <div className="question-list">{filtered.slice(0, visibleCount).map(q => <article className="question-card" key={q.id}>
-        <div className="q-meta"><span className="q-num">{String(q.question_number).padStart(2, "0")}</span><span>{q.subject}</span>{q.topic && <><i/> <span>{q.topic}</span></>}<b>{q.year}{q.paper ? ` · ${q.paper}` : ""}</b></div>
+        <div className="q-meta"><span className="q-num">{String(q.question_number).padStart(2, "0")}</span><span>{q.subject}</span>{q.topic && <><i/> <span>{q.topic}</span></>}{q.out_of_syllabus && <span className="oos">Out of syllabus</span>}<b>{q.year}{q.paper ? ` · ${q.paper}` : ""}</b></div>
         {q.image
           ? <div className="q-image"><img src={q.image} width={q.image_w} height={q.image_h} alt={q.prompt.slice(0, 300)} loading="lazy" /></div>
           : <>
@@ -155,6 +158,7 @@ const extraStyles = `
 `;
 
 const chapterStyles = `
+.subject-tabs{display:flex;gap:8px;margin:0 0 14px}.subject-tabs button{display:flex;align-items:center;gap:8px;padding:10px 16px;border:1px solid rgba(171,216,232,.14);border-radius:12px;background:rgba(8,18,26,.76);color:#a9c2cc;font:inherit;font-size:14px;cursor:pointer}.subject-tabs button.selected{border-color:#46c3d2;color:#eafcff;background:linear-gradient(115deg,#123846,#142735)}.subject-tabs small{font-size:10px;color:#6f95a1}.oos{color:#f3b27a!important;font-size:10px;border:1px solid #f3b27a55;border-radius:99px;padding:1px 7px}
 .q-image{margin:14px 0 4px;padding:14px 16px;border-radius:12px;background:#fbfdfe;overflow-x:auto}.q-image img{display:block;max-width:100%;height:auto;image-rendering:auto}
 .chapter-section{margin:0 0 18px;padding:16px;border:1px solid rgba(190,229,242,.1);border-radius:16px;background:rgba(12,23,32,.58)}.chapter-heading{display:flex;align-items:center;justify-content:space-between;margin:0 2px 13px}.chapter-heading>div>span{font-size:9px;letter-spacing:.15em;color:#6c9ba8}.chapter-heading h2{margin:3px 0 0;font-size:17px;color:#e7f6fa}.chapter-heading>small{color:#698895;font-size:11px}.chapter-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.chapter-card{min-height:66px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;padding:10px 12px;border:1px solid rgba(171,216,232,.1);border-radius:11px;background:rgba(8,18,26,.76);color:#d6e7eb;text-align:left;font:inherit;cursor:pointer;transition:border-color .18s,background .18s,transform .18s}.chapter-card:hover{border-color:#3e9dac;background:#112a35;transform:translateY(-1px)}.chapter-card.selected{border-color:#46c3d2;background:linear-gradient(115deg,#123846,#142735);box-shadow:0 0 18px #34d4e510}.chapter-card b{font-size:12px;font-weight:600;line-height:1.3}.chapter-card span{color:#77949e;font-size:10px}.question-page-link{display:inline-flex;align-items:center;gap:5px;margin-top:2px;color:#70cfdb;text-decoration:none;font-size:11px}.question-page-link:hover{color:#a3f4fa}@media(max-width:850px){.chapter-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.chapter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.chapter-section{padding:12px}.chapter-card{min-height:62px;padding:9px}.chapter-card b{font-size:11px}}
 `;
