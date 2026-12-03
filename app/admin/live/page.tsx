@@ -48,6 +48,7 @@ function Studio() {
   const [pads, setPads] = useState<LinkPeer[]>([]);
   const [pen, setPen] = useState<Pen>(defaultPen);
   const [showBoard, setShowBoard] = useState(false);
+  const [boardFs, setBoardFs] = useState(false);
   const [showPair, setShowPair] = useState(false);
   const [qr, setQr] = useState("");
   const [padUrl, setPadUrl] = useState("");
@@ -209,6 +210,35 @@ function Studio() {
     worker.onmessage = draw;
     const out = canvas.captureStream(30).getVideoTracks()[0];
     return { track: out, label: "Screen + camera", stop: () => { worker.terminate(); URL.revokeObjectURL(url); screen.stop(); cam.stop(); out.stop(); sv.srcObject = null; cv.srcObject = null; } };
+  }
+
+  // Board full screen: the board fills the whole laptop screen (Esc or the button exits).
+  useEffect(() => {
+    const d = document as Document & { webkitFullscreenElement?: Element };
+    const on = () => { if (!(d.fullscreenElement || d.webkitFullscreenElement)) setBoardFs(false); };
+    document.addEventListener("fullscreenchange", on);
+    document.addEventListener("webkitfullscreenchange", on);
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setBoardFs(false); };
+    window.addEventListener("keydown", key);
+    return () => { document.removeEventListener("fullscreenchange", on); document.removeEventListener("webkitfullscreenchange", on); window.removeEventListener("keydown", key); };
+  }, []);
+  useEffect(() => { if (!showBoard) setBoardFs(false); }, [showBoard]);
+  useEffect(() => {
+    if (!boardFs) return;
+    const prev = document.body.style.overflow; document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = prev; };
+  }, [boardFs]);
+  async function toggleBoardFs() {
+    const d = document as Document & { webkitFullscreenElement?: Element; webkitExitFullscreen?: () => void };
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    const inFs = !!(d.fullscreenElement || d.webkitFullscreenElement);
+    if (boardFs) {
+      setBoardFs(false);
+      try { if (inFs) { if (d.exitFullscreen) await d.exitFullscreen(); else d.webkitExitFullscreen?.(); } } catch { /* ignore */ }
+      return;
+    }
+    setBoardFs(true); // the board covers the page even if the browser refuses real full screen
+    try { if (!inFs) { if (el.requestFullscreen) await el.requestFullscreen(); else el.webkitRequestFullscreen?.(); } } catch { /* ignore */ }
   }
 
   /** The board as video: its own canvas captured at 30 fps (1280x720, 16:9). */
@@ -613,9 +643,12 @@ function Studio() {
           </div>
         )}
         {showBoard && board && (
-          <div className="lv-bbody">
-            <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
-            <div className="lv-bwrap" style={{ maxWidth: `calc(72vh * ${(source === "boardcam" ? SIDE_W : OUT_W) / OUT_H})` }}>
+          <div className={`lv-bbody ${boardFs ? "lv-bfs" : ""}`}>
+            <div className="lv-btools">
+              <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
+              <button type="button" className="ad-ghost lv-fsbtn" onClick={() => void toggleBoardFs()}>{boardFs ? "✕ Exit full screen" : "⛶ Full screen"}</button>
+            </div>
+            <div className="lv-bwrap" style={{ maxWidth: `calc(${boardFs ? "calc(100vh - 90px)" : "72vh"} * ${(source === "boardcam" ? SIDE_W : OUT_W) / OUT_H})` }}>
               <BoardSurface board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
             </div>
             <p className="ad-meta">Students see exactly this view. Scroll to pan, Ctrl + scroll (or pinch) to zoom, hold Space and drag to move around. Paste (Ctrl+V) or drop a screenshot to add it; pick 🖱️ Select to move, resize (corner) or delete it.</p>
@@ -717,6 +750,9 @@ const css = `
 .lv-url a{color:#7fe7f2;word-break:break-all}
 .lv-bbody{display:flex;flex-direction:column;gap:10px;margin-top:12px}
 .lv-bwrap{width:100%;margin:0 auto}
+.lv-btools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}.lv-btools>:first-child{flex:1;min-width:0}.lv-fsbtn{flex:none;white-space:nowrap}
+.lv-bfs{position:fixed;inset:0;z-index:1000;margin:0!important;padding:10px 14px;background:#070e15;overflow:auto;gap:8px!important}
+.lv-bfs .ad-meta{display:none}
 .lv-follow{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:rgba(232,241,245,.8);cursor:pointer}
 @media(max-width:860px){.lv-grid{grid-template-columns:1fr}.lv-pair{flex-direction:column;align-items:flex-start}}
 `;
