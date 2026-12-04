@@ -207,23 +207,36 @@ export class Board {
    */
   exportPages(): { url: string; w: number; h: number }[] {
     const cur = this.cur, views = this.pages.map((p) => ({ ...p.view })), sel = this.selected;
+    const keep = { W: this.W, H: this.H, canvas: this.canvas, layer: this.layer, scratch: this.scratch, g: this.g, lg: this.lg, sg: this.sg };
     const out: { url: string; w: number; h: number }[] = [];
     this.selected = null;
     try {
       for (let pg = 0; pg < this.pages.length; pg++) {
         const p = this.pages[pg];
         if (!p.strokes.length && !p.images.length) continue;
-        this.cur = pg;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const st of p.strokes) { const b = strokeBox(st); x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
         for (const i of p.images) { x0 = Math.min(x0, i.x); y0 = Math.min(y0, i.y); x1 = Math.max(x1, i.x + i.w); y1 = Math.max(y1, i.y + i.h); }
-        const w = Math.max(40, x1 - x0), h = Math.max(40, y1 - y0);
-        p.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z: clampZ(Math.min((this.W * 0.94) / w, (this.H * 0.94) / h, 2)) };
+        const m = 30;
+        x0 -= m; y0 -= m; x1 += m; y1 += m;
+        const w = Math.max(200, x1 - x0), h = Math.max(120, y1 - y0);
+        // Crop to the ink and render it sharp: about 2000 px wide, never more than 6000 px tall.
+        let z = Math.min(2000 / w, 4);
+        if (h * z > 6000) z = 6000 / h;
+        const W = Math.max(1, Math.round(w * z)), H = Math.max(1, Math.round(h * z));
+        // Draw on fresh canvases so the live stream's canvas is never touched.
+        const mk = () => { const c = document.createElement("canvas"); c.width = W; c.height = H; return c; };
+        this.canvas = mk(); this.layer = mk(); this.scratch = mk();
+        this.g = this.canvas.getContext("2d")!; this.lg = this.layer.getContext("2d")!; this.sg = this.scratch.getContext("2d")!;
+        this.W = W; this.H = H;
+        this.cur = pg;
+        p.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z };
         this.layerKey = "";
         this.render();
-        out.push({ url: this.canvas.toDataURL("image/jpeg", 0.92), w: this.W, h: this.H });
+        out.push({ url: this.canvas.toDataURL("image/jpeg", 0.93), w: W, h: H });
       }
     } finally {
+      Object.assign(this, keep);
       this.pages.forEach((p, i) => { p.view = views[i]; });
       this.cur = cur; this.selected = sel; this.layerKey = "";
       this.render();

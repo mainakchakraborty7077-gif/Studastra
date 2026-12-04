@@ -15,7 +15,8 @@ export function jpegsToPdf(pages: { url: string; w: number; h: number }[]): Blob
   obj(2, [`<< /Type /Pages /Kids [${kids}] /Count ${n} >>`]);
   pages.forEach((p, i) => {
     const pid = 3 + i * 3, cid = pid + 1, iid = pid + 2;
-    const W = Math.round(p.w * 0.75), H = Math.round(p.h * 0.75);
+    // Every page A4 width (595 pt), height follows the notes, so all pages read at the same size.
+    const W = 595, H = Math.max(1, Math.round((595 * p.h) / p.w));
     obj(pid, [`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im${i} ${iid} 0 R >> >> /Contents ${cid} 0 R >>`]);
     const cs = `q ${W} 0 0 ${H} 0 0 cm /Im${i} Do Q`;
     obj(cid, [`<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`]);
