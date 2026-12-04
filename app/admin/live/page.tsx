@@ -8,6 +8,8 @@ import { EDU, LOBBY, Peer, mediaError, newId, readMembers, roomTopic, type ChatM
 import { Board, OUT_H, OUT_W, SIDE_W } from "@/lib/board";
 import { BoardLink, type LinkPeer, type Pen } from "@/lib/boardSync";
 import { BoardSurface, BoardToolbar, defaultPen } from "@/components/BoardKit";
+import { ClassRecorder } from "@/lib/classRecorder";
+import { downloadBlob, fileStamp, jpegsToPdf } from "@/lib/notesPdf";
 
 type Source = "camera" | "screen" | "both" | "board" | "boardcam";
 type Video = { track: MediaStreamTrack; stop: () => void; label: string };
@@ -49,6 +51,11 @@ function Studio() {
   const [pen, setPen] = useState<Pen>(defaultPen);
   const [showBoard, setShowBoard] = useState(false);
   const [boardFs, setBoardFs] = useState(false);
+  // Recording (saved as a video file on this laptop) and notes (board as PDF).
+  const [recOn, setRecOn] = useState(true);
+  const [recording, setRecording] = useState(false);
+  const [recSecs, setRecSecs] = useState(0);
+  const recRef = useRef<ClassRecorder | null>(null);
   const [showPair, setShowPair] = useState(false);
   const [qr, setQr] = useState("");
   const [padUrl, setPadUrl] = useState("");
@@ -406,6 +413,7 @@ function Studio() {
 
   function forwardSpeaker(sp: Speaker | null) {
     const at = sp?.stream.getAudioTracks()[0] ?? null;
+    recRef.current?.setGuest(at);
     const vt = sp?.stream.getVideoTracks()[0] ?? null;
     for (const [id, p] of peers.current) {
       const mine = sp && id === sp.id;
@@ -510,6 +518,7 @@ function Studio() {
     lobby.current = lb;
 
     setLive(true); setBusy(false); setMsg(""); setChat([]); setHands([]);
+    if (recOn) startRecording();
   }
 
   const stopAll = useCallback(() => {
@@ -525,14 +534,44 @@ function Studio() {
     if (a) { a.mic?.stream.getTracks().forEach((t) => t.stop()); a.sys?.track.stop(); a.track.stop(); void a.ctx.close(); audio.current = null; }
   }, []);
 
-  function end() {
+  function startRecording() {
+    if (recRef.current) return;
+    if (!ClassRecorder.supported()) { setMsg("This browser can't record. Use Chrome or Edge on the laptop."); return; }
+    try {
+      const r = new ClassRecorder(() => video.current?.track ?? null, audio.current?.track ?? null);
+      r.start(); recRef.current = r; setRecording(true); setRecSecs(0);
+    } catch { setMsg("Recording could not start in this browser."); }
+  }
+  async function stopRecording() {
+    const r = recRef.current;
+    if (!r) return;
+    recRef.current = null; setRecording(false);
+    const blob = await r.stop();
+    if (blob) { downloadBlob(blob, `${fileStamp(titleRef.current)}.${blob.type.includes("mp4") ? "mp4" : "webm"}`); setMsg("Recording saved to this laptop's Downloads. Upload it later from Admin → Videos."); }
+  }
+  useEffect(() => {
+    if (!recording) return;
+    const t = window.setInterval(() => setRecSecs((x) => x + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [recording]);
+  function saveNotes(quiet = false) {
+    const b = boardRef.current;
+    if (!b || !b.hasContent()) { if (!quiet) setMsg("The board is empty, nothing to save yet."); return; }
+    const pages = b.exportPages();
+    downloadBlob(jpegsToPdf(pages), `${fileStamp(titleRef.current)}-notes.pdf`);
+    if (!quiet) setMsg(`Notes saved as PDF (${pages.length} ${pages.length === 1 ? "page" : "pages"}) in Downloads.`);
+  }
+
+  async function end() {
     if (!confirm("End the class for everyone?")) return;
     send("ended", { room: roomId.current });
+    await stopRecording();
+    saveNotes(true);
     window.setTimeout(() => {
       stopAll();
       setLive(false); setStudents([]); setSpeaker(null); setHands([]); setConnected(0); setHasMedia(false);
       if (preview.current) preview.current.srcObject = null;
-      setMsg("Class ended.");
+      setMsg("Class ended. The recording and the board notes (PDF) are in this laptop's Downloads.");
     }, 300);
   }
 
@@ -614,7 +653,11 @@ function Studio() {
             {!live && <button type="button" className="ad-ghost" disabled={busy} onClick={() => void prepare()}>Preview</button>}
             {!live && <button className="ad-btn" disabled={busy}>{busy ? "Starting…" : "🔴 Start Class"}</button>}
             {live && <button type="button" className="ad-btn lv-end" onClick={end}>End Class</button>}
+            {!live && <label className="lv-follow"><input type="checkbox" checked={recOn} onChange={(e) => setRecOn(e.target.checked)} /> ⏺ Record this class</label>}
             {live && <span className="lv-live">● LIVE · {students.length} joined · {connected} watching</span>}
+            {live && (recording
+              ? <button type="button" className="ad-ghost lv-rec" onClick={() => void stopRecording()}>⏹ Stop recording · {Math.floor(recSecs / 60)}:{String(recSecs % 60).padStart(2, "0")}</button>
+              : <button type="button" className="ad-ghost" onClick={startRecording}>⏺ Record</button>)}
           </div>
         </form>
       </div>
@@ -630,6 +673,7 @@ function Studio() {
           )}
           <span className="lv-grow" />
           <button type="button" className="ad-ghost" onClick={() => setShowPair((x) => !x)}>{showPair ? "Hide" : "📱 Connect phone / tablet"}</button>
+          <button type="button" className="ad-ghost" onClick={() => saveNotes()}>💾 Save notes (PDF)</button>
           <button type="button" className="ad-ghost" onClick={() => setShowBoard((x) => !x)}>{showBoard ? "Hide board" : "Open board"}</button>
         </div>
         {showPair && (
@@ -646,6 +690,7 @@ function Studio() {
           <div className={`lv-bbody ${boardFs ? "lv-bfs" : ""}`}>
             <div className="lv-btools">
               <BoardToolbar board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
+              {boardFs && <button type="button" className="ad-ghost lv-fsbtn" onClick={() => saveNotes()}>💾 Save notes</button>}
               <button type="button" className="ad-ghost lv-fsbtn" onClick={() => void toggleBoardFs()}>{boardFs ? "✕ Exit full screen" : "⛶ Full screen"}</button>
             </div>
             <div className="lv-bwrap" style={{ maxWidth: `calc(${boardFs ? "calc(100vh - 90px)" : "72vh"} * ${(source === "boardcam" ? SIDE_W : OUT_W) / OUT_H})` }}>
@@ -750,6 +795,7 @@ const css = `
 .lv-url a{color:#7fe7f2;word-break:break-all}
 .lv-bbody{display:flex;flex-direction:column;gap:10px;margin-top:12px}
 .lv-bwrap{width:100%;margin:0 auto}
+.lv-rec{color:#fca5a5!important;border-color:rgba(239,68,68,.5)!important}
 .lv-btools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}.lv-btools>:first-child{flex:1;min-width:0}.lv-fsbtn{flex:none;white-space:nowrap}
 .lv-bfs{position:fixed;inset:0;z-index:1000;margin:0!important;padding:10px 14px;background:#070e15;overflow:auto;gap:8px!important}
 .lv-bfs .ad-meta{display:none}

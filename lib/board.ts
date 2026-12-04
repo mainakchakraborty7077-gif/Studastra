@@ -200,6 +200,38 @@ export class Board {
     const z = clampZ(Math.min((this.W * 0.92) / w, (this.H * 0.92) / h, 2));
     this.setView({ cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z }, user);
   }
+  /**
+   * Notes export: every page with something on it, zoomed to fit its content, as JPEG
+   * data URLs at the output size. Runs synchronously and puts the view back, so the
+   * live stream never shows the in-between frames.
+   */
+  exportPages(): { url: string; w: number; h: number }[] {
+    const cur = this.cur, views = this.pages.map((p) => ({ ...p.view })), sel = this.selected;
+    const out: { url: string; w: number; h: number }[] = [];
+    this.selected = null;
+    try {
+      for (let pg = 0; pg < this.pages.length; pg++) {
+        const p = this.pages[pg];
+        if (!p.strokes.length && !p.images.length) continue;
+        this.cur = pg;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const st of p.strokes) { const b = strokeBox(st); x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+        for (const i of p.images) { x0 = Math.min(x0, i.x); y0 = Math.min(y0, i.y); x1 = Math.max(x1, i.x + i.w); y1 = Math.max(y1, i.y + i.h); }
+        const w = Math.max(40, x1 - x0), h = Math.max(40, y1 - y0);
+        p.view = { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, z: clampZ(Math.min((this.W * 0.94) / w, (this.H * 0.94) / h, 2)) };
+        this.layerKey = "";
+        this.render();
+        out.push({ url: this.canvas.toDataURL("image/jpeg", 0.92), w: this.W, h: this.H });
+      }
+    } finally {
+      this.pages.forEach((p, i) => { p.view = views[i]; });
+      this.cur = cur; this.selected = sel; this.layerKey = "";
+      this.render();
+    }
+    return out;
+  }
+  /** True when any page has ink or a picture. */
+  hasContent() { return this.pages.some((p) => p.strokes.length > 0 || p.images.length > 0); }
   setFollow(on: boolean) {
     this.followRemote = on;
     const rv = this.remoteViews.get(this.cur);
