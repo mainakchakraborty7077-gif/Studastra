@@ -12,6 +12,14 @@
  * Pen width is in world units, so a line keeps its look relative to the writing.
  * Images (e.g. a screenshot of a question) sit under the ink; their pixels are sent
  * separately (see BoardLink) and appear once they arrive.
+ *
+ * A pinned image (e.g. the question being solved) stays at a fixed place on screen
+ * whatever the pan / zoom: its `pin` box is in output pixels measured from the centre
+ * of the frame, so it lands in the same spot on the studio (1280 or 960 wide) and in
+ * the studio's frame on the pad. It keeps its world box too (where it was when it was
+ * pinned), which is where the notes PDF draws it.
+ *
+ * The laser pointer is drawn on the canvas (so students see it) but is never stored.
  */
 
 export const OUT_W = 1280;
@@ -20,18 +28,32 @@ export const SIDE_W = 960;
 export const MIN_Z = 0.1;
 export const MAX_Z = 8;
 
+/** "Board + camera (small circle)": the camera circle's size and margin at 1280x720. */
+export const CIRCLE_D = 184;
+export const CIRCLE_M = 18;
+export type Corner = "br" | "bl" | "tr" | "tl";
+/** Top-left and diameter of the camera circle in a W x H frame. */
+export function circleBox(c: Corner, W = OUT_W, H = OUT_H) {
+  const x = c === "bl" || c === "tl" ? CIRCLE_M : W - CIRCLE_D - CIRCLE_M;
+  const y = c === "tl" || c === "tr" ? CIRCLE_M : H - CIRCLE_D - CIRCLE_M;
+  return { x, y, d: CIRCLE_D };
+}
+
 export type DrawTool = "pen" | "hl" | "eraser";
-export type Tool = DrawTool | "select" | "hand";
+export type Tool = DrawTool | "select" | "hand" | "laser";
 export type Bg = "white" | "black" | "grid";
 export type Stroke = { id: string; tool: DrawTool; c: string; w: number; p: number[] }; // p = [x,y,pressure, ...] in world units
-export type Img = { id: string; x: number; y: number; w: number; h: number };
+/** pin = [dx, dy, w, h] in output pixels from the frame centre, when the image is pinned to the screen. */
+export type Img = { id: string; x: number; y: number; w: number; h: number; pin?: Box | null };
 export type Box = [number, number, number, number];
 export type View = { cx: number; cy: number; z: number };
+export type PinState = { b: Box; p: Box | null };
 type Action =
   | { id: string; k: "add"; s: Stroke }
   | { id: string; k: "clear"; prev: Stroke[]; prevImgs: Img[] }
   | { id: string; k: "img"; img: Img }
-  | { id: string; k: "imv"; img: string; from: Box; to: Box }
+  | { id: string; k: "imv"; img: string; from: Box; to: Box; s?: 1 }
+  | { id: string; k: "pin"; img: string; from: PinState; to: PinState }
   | { id: string; k: "idel"; img: Img; at: number };
 type Page = { bg: Bg; strokes: Stroke[]; images: Img[]; undo: Action[]; redo: Action[]; view: View };
 
@@ -46,7 +68,9 @@ export type Op =
   | { t: "goto"; n: number }
   | { t: "add"; at: number }
   | { t: "img"; pg: number; im: Img } // image added (pixels follow as img-data); action id = image id
-  | { t: "im"; pg: number; id: string; b: Box; a?: string; f?: Box } // image moved / resized; a = final (history), f = where it was
+  | { t: "im"; pg: number; id: string; b: Box; a?: string; f?: Box; s?: 1 } // image moved / resized; a = final (history), f = where it was; s = pinned (screen) box
+  | { t: "pin"; pg: number; id: string; p: Box | null; b: Box; a: string } // image pinned to the screen (p) or unpinned (p = null, back in the world at b)
+  | { t: "lz"; id: string; p: number[]; d?: 1 } // laser pointer points [x,y,...] in world units; d=1 released
   | { t: "idel"; pg: number; id: string; a: string }
   | { t: "v"; pg: number; v: View }; // the pad's view (the studio follows it when "Follow pad view" is on)
 
@@ -104,6 +128,16 @@ export class Board {
   /** Studio only: follow the views the pad sends. */
   followRemote = false;
   remoteViews = new Map<number, View>();
+  /** While this device is drawing / panning, a followed remote view waits (so the board never jumps under the pen). */
+  private hold = false;
+  private heldView: View | null = null;
+  /** Ids of actions made on this device: undo / redo prefer them, so two devices writing at once don't undo each other. */
+  mine = new Set<string>();
+  /** The area students see (the studio's frame) inside this canvas; the pad's canvas can be bigger. */
+  frame: { w: number; h: number } | null = null;
+  /** Laser pointers being shown (world points with the time they arrived). */
+  lasers = new Map<string, { pts: { x: number; y: number; t: number }[]; up: number }>();
+  private exporting = false;
   /** Called when the user of this device changes the view (the pad sends it on). */
   onUserView: (pg: number, v: View) => void = () => {};
   private subs = new Set<(e: BoardEvent) => void>();
@@ -122,6 +156,8 @@ export class Board {
 
   get page() { return this.pages[this.cur]; }
   get view() { return this.page.view; }
+  get frameW() { return Math.min(this.frame?.w ?? this.W, this.W); }
+  get frameH() { return Math.min(this.frame?.h ?? this.H, this.H); }
 
   subscribe(fn: (e: BoardEvent) => void) { this.subs.add(fn); return () => { this.subs.delete(fn); }; }
   private emit(e: BoardEvent) { for (const f of [...this.subs]) f(e); }
@@ -210,6 +246,7 @@ export class Board {
     const keep = { W: this.W, H: this.H, canvas: this.canvas, layer: this.layer, scratch: this.scratch, g: this.g, lg: this.lg, sg: this.sg };
     const out: { url: string; w: number; h: number }[] = [];
     this.selected = null;
+    this.exporting = true; // pinned images at their world place, no laser
     try {
       for (let pg = 0; pg < this.pages.length; pg++) {
         const p = this.pages[pg];
@@ -236,6 +273,7 @@ export class Board {
         out.push({ url: this.canvas.toDataURL("image/jpeg", 0.93), w: W, h: H });
       }
     } finally {
+      this.exporting = false;
       Object.assign(this, keep);
       this.pages.forEach((p, i) => { p.view = views[i]; });
       this.cur = cur; this.selected = sel; this.layerKey = "";
@@ -249,6 +287,12 @@ export class Board {
     this.followRemote = on;
     const rv = this.remoteViews.get(this.cur);
     if (on && rv) this.setView(rv);
+  }
+  /** Busy drawing / panning on this device: hold followed views until it is done. */
+  setHold(on: boolean) {
+    if (this.hold === on) return;
+    this.hold = on;
+    if (!on && this.heldView) { const v = this.heldView; this.heldView = null; if (this.followRemote) this.setView(v); }
   }
 
   // ---------- drawing ----------
@@ -350,6 +394,7 @@ export class Board {
     if (!imgs.length) return;
     this.tf(g);
     for (const im of imgs) {
+      if (im.pin && !this.exporting) continue; // drawn on top, in screen space
       if (!this.visible([im.x, im.y, im.x + im.w, im.y + im.h])) continue;
       const el = this.imgEl.get(im.id);
       if (el && el.complete && el.naturalWidth) g.drawImage(el, im.x, im.y, im.w, im.h);
@@ -375,15 +420,97 @@ export class Board {
     this.drawImages(g);
     g.setTransform(1, 0, 0, 1, 0, 0);
     const live = [...this.live.values()].filter((s) => s.pg === this.cur);
-    if (live.length === 0) { g.drawImage(this.layer, 0, 0); return; }
-    // Live strokes (an eraser too) are drawn on a copy of the layer, so nothing is committed early.
-    this.sg.setTransform(1, 0, 0, 1, 0, 0);
-    this.sg.clearRect(0, 0, this.W, this.H);
-    this.sg.drawImage(this.layer, 0, 0);
-    this.tf(this.sg);
-    for (const s of live) Board.drawStroke(this.sg, s);
-    this.sg.setTransform(1, 0, 0, 1, 0, 0);
-    g.drawImage(this.scratch, 0, 0);
+    if (live.length === 0) g.drawImage(this.layer, 0, 0);
+    else {
+      // Live strokes (an eraser too) are drawn on a copy of the layer, so nothing is committed early.
+      this.sg.setTransform(1, 0, 0, 1, 0, 0);
+      this.sg.clearRect(0, 0, this.W, this.H);
+      this.sg.drawImage(this.layer, 0, 0);
+      this.tf(this.sg);
+      for (const s of live) Board.drawStroke(this.sg, s);
+      this.sg.setTransform(1, 0, 0, 1, 0, 0);
+      g.drawImage(this.scratch, 0, 0);
+    }
+    if (this.exporting) return;
+    this.drawPinned(g);
+    this.drawLasers(g);
+  }
+
+  /** Screen box of a pinned image on this canvas. */
+  pinRect(im: Img): Box {
+    const p = im.pin!;
+    return [this.W / 2 + p[0], this.H / 2 + p[1], p[2], p[3]];
+  }
+  /** Where an image shows on this canvas, in output pixels [x, y, w, h]. */
+  screenRect(im: Img): Box {
+    if (im.pin) return this.pinRect(im);
+    const [x0, y0] = this.toScreen(im.x, im.y);
+    return [x0, y0, im.w * this.view.z, im.h * this.view.z];
+  }
+
+  private drawPinned(g: CanvasRenderingContext2D) {
+    const pins = this.page.images.filter((m) => m.pin);
+    if (!pins.length) return;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    for (const im of pins) {
+      const [x, y, w, h] = this.pinRect(im);
+      const el = this.imgEl.get(im.id);
+      g.save();
+      g.shadowColor = "rgba(15,23,42,.28)"; g.shadowBlur = 10; g.shadowOffsetY = 2;
+      g.fillStyle = "#ffffff"; g.fillRect(x, y, w, h);
+      g.restore();
+      if (el && el.complete && el.naturalWidth) g.drawImage(el, x, y, w, h);
+      else {
+        g.fillStyle = "rgba(15,23,42,.45)"; g.font = "16px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+        g.fillText("Loading image…", x + w / 2, y + h / 2);
+      }
+      g.strokeStyle = "rgba(15,23,42,.25)"; g.lineWidth = 1; g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    }
+  }
+
+  // ---------- laser pointer (never stored) ----------
+  laserPoints(op: Extract<Op, { t: "lz" }>) {
+    let l = this.lasers.get(op.id);
+    if (!l) { l = { pts: [], up: 0 }; this.lasers.set(op.id, l); }
+    const now = performance.now();
+    const n = Math.floor(op.p.length / 2);
+    // Points of one batch arrive together: spread them over the last ~100 ms so the trail looks smooth.
+    for (let i = 0; i < n; i++) l.pts.push({ x: op.p[i * 2], y: op.p[i * 2 + 1], t: now - (n - 1 - i) * (100 / Math.max(1, n)) });
+    if (l.pts.length > 80) l.pts.splice(0, l.pts.length - 80);
+    if (op.d) l.up = now;
+    this.dirty();
+  }
+
+  private drawLasers(g: CanvasRenderingContext2D) {
+    if (!this.lasers.size) return;
+    const now = performance.now();
+    const TRAIL = 450, LINGER = 1000;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    for (const [id, l] of this.lasers) {
+      if (l.up && now - l.up > LINGER) { this.lasers.delete(id); continue; }
+      const fade = l.up ? Math.max(0, 1 - (now - l.up) / LINGER) : 1;
+      const pts = l.pts.filter((p) => now - p.t < TRAIL);
+      const last = l.pts[l.pts.length - 1];
+      if (!last) continue;
+      g.save();
+      g.lineCap = "round"; g.lineJoin = "round";
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const k = 1 - (now - b.t) / TRAIL;
+        const [x0, y0] = this.toScreen(a.x, a.y), [x1, y1] = this.toScreen(b.x, b.y);
+        g.strokeStyle = `rgba(255,30,30,${(0.6 * k * fade).toFixed(3)})`;
+        g.lineWidth = 2 + 5 * k;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+      }
+      const [x, y] = this.toScreen(last.x, last.y);
+      g.globalAlpha = fade;
+      g.fillStyle = "rgba(255,40,40,.28)"; g.beginPath(); g.arc(x, y, 17, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "#ff1a1a"; g.beginPath(); g.arc(x, y, 8, 0, Math.PI * 2); g.fill();
+      g.fillStyle = "rgba(255,255,255,.9)"; g.beginPath(); g.arc(x, y, 2.5, 0, Math.PI * 2); g.fill();
+      g.restore();
+    }
+    // Keep animating the fade on screen (the stream's own ticker repaints too).
+    if (this.lasers.size) this.dirty();
   }
 
   // ---------- state changes (applied the same way on both sides) ----------
@@ -455,12 +582,13 @@ export class Board {
     this.changed();
   }
   /** Move / resize. With `a` the move is final and goes into the history (from `f`). */
-  moveImage(pg: number, id: string, b: Box, a?: string, f?: Box) {
+  moveImage(pg: number, id: string, b: Box, a?: string, f?: Box, s?: 1) {
     const page = this.pages[pg];
     const im = page?.images.find((x) => x.id === id);
     if (!im) return false;
-    [im.x, im.y, im.w, im.h] = b;
-    if (a && f) this.record(page, { id: a, k: "imv", img: id, from: f, to: [...b] as Box });
+    if (s) im.pin = [...b] as Box;
+    else [im.x, im.y, im.w, im.h] = b;
+    if (a && f) this.record(page, { id: a, k: "imv", img: id, from: f, to: [...b] as Box, ...(s ? { s } : {}) });
     if (pg === this.cur) this.dirty();
     this.emit("view");
     if (a) this.changed();
@@ -477,25 +605,71 @@ export class Board {
     this.emit("view"); this.changed();
     return true;
   }
+  /** Pin an image to the screen (p = its screen box) or unpin it (p = null, back in the world at b). */
+  pinImage(pg: number, id: string, p: Box | null, b: Box, a: string) {
+    const page = this.pages[pg];
+    const im = page?.images.find((x) => x.id === id);
+    if (!im) return false;
+    const from: PinState = { b: boxOf(im), p: im.pin ? ([...im.pin] as Box) : null };
+    const to: PinState = { b: [...b] as Box, p: p ? ([...p] as Box) : null };
+    this.setPin(im, to);
+    this.record(page, { id: a, k: "pin", img: id, from, to });
+    if (pg === this.cur) this.dirty();
+    this.emit("view"); this.changed();
+    return true;
+  }
+  private setPin(im: Img, st: PinState) {
+    [im.x, im.y, im.w, im.h] = st.b;
+    im.pin = st.p ? ([...st.p] as Box) : null;
+  }
   select(id: string | null) { if (this.selected !== id) { this.selected = id; this.emit("view"); } }
   /** Topmost image of the current page under a world point. */
   imageAt(x: number, y: number): Img | null {
     const imgs = this.page.images;
     for (let i = imgs.length - 1; i >= 0; i--) {
       const m = imgs[i];
+      if (m.pin) continue;
       if (x >= m.x && x <= m.x + m.w && y >= m.y && y <= m.y + m.h) return m;
     }
     return null;
   }
 
-  // ---------- undo / redo ----------
-  /** The id of the action an undo / redo on this page would act on, if any. */
-  topUndo(pg = this.cur) { return this.pages[pg]?.undo.at(-1)?.id; }
-  topRedo(pg = this.cur) { return this.pages[pg]?.redo.at(-1)?.id; }
+  /** Topmost image under an output pixel: pinned images first (they are on top). */
+  hitImage(sx: number, sy: number): Img | null {
+    const imgs = this.page.images;
+    for (let i = imgs.length - 1; i >= 0; i--) {
+      const m = imgs[i];
+      if (!m.pin) continue;
+      const [x, y, w, h] = this.pinRect(m);
+      if (sx >= x && sx <= x + w && sy >= y && sy <= y + h) return m;
+    }
+    const [wx, wy] = this.toWorld(sx, sy);
+    return this.imageAt(wx, wy);
+  }
 
-  private setBox(page: Page, id: string, b: Box) {
+  // ---------- undo / redo ----------
+  /**
+   * The id of the action an undo / redo on this page would act on, if any: the newest
+   * one made on this device, else the newest one (e.g. after a reload).
+   */
+  topUndo(pg = this.cur) {
+    const u = this.pages[pg]?.undo;
+    if (!u?.length) return undefined;
+    for (let i = u.length - 1; i >= 0; i--) if (this.mine.has(u[i].id)) return u[i].id;
+    return u[u.length - 1].id;
+  }
+  topRedo(pg = this.cur) {
+    const r = this.pages[pg]?.redo;
+    if (!r?.length) return undefined;
+    for (let i = r.length - 1; i >= 0; i--) if (this.mine.has(r[i].id)) return r[i].id;
+    return r[r.length - 1].id;
+  }
+
+  private setBox(page: Page, id: string, b: Box, s?: 1) {
     const im = page.images.find((x) => x.id === id);
-    if (im) [im.x, im.y, im.w, im.h] = b;
+    if (!im) return;
+    if (s) im.pin = [...b] as Box;
+    else [im.x, im.y, im.w, im.h] = b;
   }
 
   private revert(page: Page, act: Action) {
@@ -503,7 +677,8 @@ export class Board {
       case "add": page.strokes = page.strokes.filter((s) => s.id !== act.s.id); break;
       case "clear": page.strokes = [...act.prev, ...page.strokes]; page.images = [...act.prevImgs, ...page.images]; break;
       case "img": page.images = page.images.filter((x) => x.id !== act.img.id); break;
-      case "imv": this.setBox(page, act.img, act.from); break;
+      case "imv": this.setBox(page, act.img, act.from, act.s); break;
+      case "pin": { const im = page.images.find((x) => x.id === act.img); if (im) this.setPin(im, act.from); break; }
       case "idel": if (!page.images.some((x) => x.id === act.img.id)) page.images.splice(Math.min(act.at, page.images.length), 0, act.img); break;
     }
   }
@@ -512,7 +687,8 @@ export class Board {
       case "add": page.strokes.push(act.s); break;
       case "clear": act.prev = page.strokes; act.prevImgs = page.images; page.strokes = []; page.images = []; break;
       case "img": if (!page.images.some((x) => x.id === act.img.id)) page.images.push(act.img); break;
-      case "imv": this.setBox(page, act.img, act.to); break;
+      case "imv": this.setBox(page, act.img, act.to, act.s); break;
+      case "pin": { const im = page.images.find((x) => x.id === act.img); if (im) this.setPin(im, act.to); break; }
       case "idel": page.images = page.images.filter((x) => x.id !== act.img.id); break;
     }
   }
@@ -608,12 +784,14 @@ export class Board {
       case "goto": this.goto(op.n); return true;
       case "add": this.addPage(op.at); return true;
       case "img": this.addImage(op.pg, op.im); return true;
-      case "im": return this.moveImage(op.pg, op.id, op.b, op.a, op.f);
+      case "im": return this.moveImage(op.pg, op.id, op.b, op.a, op.f, op.s);
       case "idel": return this.deleteImage(op.pg, op.id, op.a) || true;
       case "v":
         this.remoteViews.set(op.pg, op.v);
-        if (this.followRemote && op.pg === this.cur) this.setView(op.v);
+        if (this.followRemote && op.pg === this.cur) { if (this.hold) this.heldView = op.v; else this.setView(op.v); }
         return true;
+      case "pin": return this.pinImage(op.pg, op.id, op.p, op.b, op.a) || true;
+      case "lz": this.laserPoints(op); return true;
     }
   }
 

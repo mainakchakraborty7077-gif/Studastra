@@ -5,17 +5,34 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import AdminShell from "@/components/AdminShell";
 import { createClient } from "@/lib/supabase/client";
 import { EDU, LOBBY, Peer, mediaError, newId, readMembers, roomTopic, type ChatMsg, type LiveInfo, type Member, type Signal } from "@/lib/liveClass";
-import { Board, OUT_H, OUT_W, SIDE_W } from "@/lib/board";
+import { Board, OUT_H, OUT_W, SIDE_W, circleBox, type Corner } from "@/lib/board";
 import { BoardLink, type LinkPeer, type Pen } from "@/lib/boardSync";
-import { BoardSurface, BoardToolbar, defaultPen } from "@/components/BoardKit";
+import { BoardSurface, BoardToolbar, defaultPen, type Guide } from "@/components/BoardKit";
 import { ClassRecorder } from "@/lib/classRecorder";
 import { downloadBlob, fileStamp, jpegsToPdf } from "@/lib/notesPdf";
 
-type Source = "camera" | "screen" | "both" | "board" | "boardcam";
+type Source = "camera" | "screen" | "both" | "board" | "boardcircle" | "boardcam";
+const isBoardSrc = (s: Source) => s === "board" || s === "boardcam" || s === "boardcircle";
+/** Each student gets their own copy of the video, so the per-student bitrate goes down as the class grows. */
+function bitrateFor(n: number) { return n <= 5 ? 1_200_000 : n <= 15 ? 700_000 : n <= 30 ? 450_000 : 300_000; }
+function guestBitrateFor(n: number) { return n <= 5 ? 300_000 : n <= 15 ? 200_000 : 150_000; }
+async function tuneSender(sender: RTCRtpSender, maxBitrate: number, maxFramerate: number, degradation: string) {
+  const prm = sender.getParameters() as RTCRtpSendParameters & { degradationPreference?: string };
+  if (!prm.encodings || !prm.encodings.length) return; // not negotiated yet
+  prm.encodings[0].maxBitrate = maxBitrate;
+  prm.encodings[0].maxFramerate = maxFramerate;
+  try { await sender.setParameters({ ...prm, degradationPreference: degradation } as RTCRtpSendParameters); }
+  catch {
+    // Older browsers refuse degradationPreference: set just the bitrate / frame rate.
+    try { const p2 = sender.getParameters(); if (p2.encodings?.length) { p2.encodings[0].maxBitrate = maxBitrate; p2.encodings[0].maxFramerate = maxFramerate; await sender.setParameters(p2); } } catch { /* ignore */ }
+  }
+}
+/** Students' ids start with the first 8 characters of their account id (then a per-tab part). */
+const acct = (id: string) => id.split("-")[0];
 type Video = { track: MediaStreamTrack; stop: () => void; label: string };
 type StudentPeer = { peer: Peer; video: RTCRtpSender; guestA: RTCRtpSender; guestV: RTCRtpSender };
 type Hand = { id: string; name: string; at: number };
-type Speaker = { id: string; name: string; stream: MediaStream; cam: boolean };
+type Speaker = { id: string; name: string; stream: MediaStream; cam: boolean; mic: boolean };
 
 export default function LiveClassAdminPage() {
   return (
@@ -60,6 +77,8 @@ function Studio() {
   const [qr, setQr] = useState("");
   const [padUrl, setPadUrl] = useState("");
   const [follow, setFollow] = useState(true);
+  const [corner, setCorner] = useState<Corner>("br");
+  const cornerRef = useRef<Corner>("br"); cornerRef.current = corner;
   const boardRef = useRef<Board | null>(null);
   const titleRef = useRef(""); titleRef.current = title;
   const eduRef = useRef(""); eduRef.current = educator;
@@ -82,6 +101,10 @@ function Studio() {
   const talk = useRef<{ id: string; peer: Peer } | null>(null);
   const speakerRef = useRef<Speaker | null>(null);
   useEffect(() => { speakerRef.current = speaker; }, [speaker]);
+  // Removed students (by account) for this class: their hello / signals are ignored.
+  const kicked = useRef(new Set<string>());
+  // The speaking student's own mic / camera switches (they send "talk-state").
+  const talkState = useRef<{ id: string; mic: boolean; cam: boolean } | null>(null);
 
   // ---------- devices ----------
   const listDevices = useCallback(async () => {
@@ -136,7 +159,7 @@ function Studio() {
   }, [showPair, padUrl, qr]);
 
   // Tell the pad which class it is writing for, and whether the board is the 4:3 "side" layout.
-  useEffect(() => { link?.setMeta({ title: live ? title.trim() : "", cam: source === "boardcam" }); }, [link, live, title, source]);
+  useEffect(() => { link?.setMeta({ title: live ? title.trim() : "", cam: source === "boardcam", circle: source === "boardcircle" ? corner : "" }); }, [link, live, title, source, corner]);
   // "Board + camera (side)": the board is 960x720 and the camera gets its own strip.
   useEffect(() => { board?.setSize(source === "boardcam" ? SIDE_W : OUT_W, OUT_H); }, [board, source]);
   // Follow the pad's view (pan / zoom on the phone moves the stream) while a pad is connected.
@@ -323,11 +346,54 @@ function Studio() {
     return { track: out, label: "Board + camera", stop: () => { worker.terminate(); URL.revokeObjectURL(url); cam.stop(); out.stop(); cv.srcObject = null; } };
   }
 
+  /**
+   * The board fills the whole 1280x720 frame and the camera is a small circle in a
+   * corner (bottom-right by default; the corner can be changed while live).
+   */
+  function boardCircleVideo(cam: MediaStreamTrack): Video {
+    const b = boardRef.current;
+    if (!b) { cam.stop(); throw new Error("The board is still loading. Try again in a moment."); }
+    b.setSize(OUT_W, OUT_H);
+    const cv = document.createElement("video"); cv.muted = true; cv.playsInline = true; cv.srcObject = new MediaStream([cam]); void cv.play();
+    const canvas = document.createElement("canvas");
+    canvas.width = OUT_W; canvas.height = OUT_H;
+    const g = canvas.getContext("2d")!;
+    const draw = () => {
+      b.render();
+      g.drawImage(b.canvas, 0, 0, OUT_W, OUT_H);
+      const { x, y, d } = circleBox(cornerRef.current);
+      const r = d / 2, cx = x + r, cy = y + r;
+      g.save();
+      g.shadowColor = "rgba(0,0,0,.35)"; g.shadowBlur = 12;
+      g.fillStyle = "#05070f"; g.beginPath(); g.arc(cx, cy, r + 3, 0, Math.PI * 2); g.fill();
+      g.restore();
+      if (cv.videoWidth) {
+        g.save();
+        g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+        // Cover-fit: the middle square of the camera picture.
+        const sq = Math.min(cv.videoWidth, cv.videoHeight);
+        g.drawImage(cv, (cv.videoWidth - sq) / 2, (cv.videoHeight - sq) / 2, sq, sq, x, y, d, d);
+        g.restore();
+      }
+      g.strokeStyle = "#f2c46d"; g.lineWidth = 4; g.beginPath(); g.arc(cx, cy, r + 1, 0, Math.PI * 2); g.stroke();
+    };
+    draw();
+    const url = URL.createObjectURL(new Blob(["setInterval(function(){postMessage(0)},33)"], { type: "text/javascript" }));
+    const worker = new Worker(url);
+    worker.onmessage = draw;
+    const out = canvas.captureStream(30).getVideoTracks()[0];
+    return { track: out, label: "Board + camera circle", stop: () => { worker.terminate(); URL.revokeObjectURL(url); cam.stop(); out.stop(); cv.srcObject = null; } };
+  }
+
   async function buildVideo(src: Source, cam: string): Promise<Video> {
     if (src === "board") { setSystemAudio(undefined); setShowBoard(true); boardRef.current?.setSize(OUT_W, OUT_H); return boardVideo(); }
     if (src === "boardcam") {
       setSystemAudio(undefined); setShowBoard(true);
       return boardCamVideo(await openCamera(cam));
+    }
+    if (src === "boardcircle") {
+      setSystemAudio(undefined); setShowBoard(true);
+      return boardCircleVideo(await openCamera(cam));
     }
     if (src === "camera") {
       setSystemAudio(undefined);
@@ -352,7 +418,10 @@ function Studio() {
     if (v.label === "Screen" || v.label === "Screen + camera") v.track.onended = () => { if (video.current === v) setMsg("Screen sharing stopped. Pick a video source to continue."); };
     old?.stop();
     if (v.label !== "Board") boardRef.current?.stopTicker();
+    // Board / screen: keep text sharp (lower the frame rate before the resolution).
+    try { v.track.contentHint = v.label === "Camera" ? "motion" : "detail"; } catch { /* ignore */ }
     setHasMedia(true);
+    tune();
   }
 
   async function applySource(nextSource: Source, nextCam: string) {
@@ -378,11 +447,24 @@ function Studio() {
     void room.current?.send({ type: "broadcast", event, payload });
   }, []);
 
+  /** Per-student bitrate / frame rate, re-applied whenever students join or leave or the source changes. */
+  const tune = useCallback(() => {
+    const n = peers.current.size;
+    if (!n) return;
+    const detail = video.current?.label !== "Camera";
+    const fps = detail ? (n > 15 ? 20 : 24) : (n > 15 ? 24 : 30);
+    for (const p of peers.current.values()) {
+      void tuneSender(p.video, bitrateFor(n), fps, detail ? "maintain-resolution" : "balanced");
+      void tuneSender(p.guestV, guestBitrateFor(n), 15, "balanced");
+    }
+  }, []);
+
   const closeStudent = useCallback((id: string) => {
     const p = peers.current.get(id);
     if (p) { p.peer.close(); peers.current.delete(id); }
     setConnected(peers.current.size);
-  }, []);
+    tune();
+  }, [tune]);
 
   async function connectStudent(id: string) {
     closeStudent(id);
@@ -404,10 +486,12 @@ function Studio() {
     pc.onicecandidate = (e) => { if (e.candidate) send("signal", { from: EDU, to: id, conn: "main", kind: "ice", cand: e.candidate.toJSON() }); };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" || pc.connectionState === "closed") { if (peers.current.get(id)?.peer === peer) closeStudent(id); }
+      if (pc.connectionState === "connected") tune();
       setConnected([...peers.current.values()].filter((x) => x.peer.pc.connectionState === "connected").length);
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
+    tune();
     send("signal", { from: EDU, to: id, conn: "main", kind: "offer", sdp: pc.localDescription?.toJSON() ?? offer, meta: { main: mainStream.current.id, guest: guestStream.current.id } });
   }
 
@@ -431,7 +515,9 @@ function Studio() {
     const name = hands.find((h) => h.id === sig.from)?.name || students.find((s) => s.id === sig.from)?.name || "Student";
     pc.ontrack = (e) => {
       stream.addTrack(e.track);
-      const sp: Speaker = { id: sig.from, name: speakerRef.current?.id === sig.from ? speakerRef.current.name : name, stream, cam: stream.getVideoTracks().length > 0 };
+      // The student always sends a video slot (it may be empty); whether the camera is on comes from "talk-state".
+      const ts = talkState.current?.id === sig.from ? talkState.current : null;
+      const sp: Speaker = { id: sig.from, name: speakerRef.current?.id === sig.from ? speakerRef.current.name : name, stream, cam: ts ? ts.cam : false, mic: ts ? ts.mic : true };
       setSpeaker(sp); speakerRef.current = sp;
       forwardSpeaker(sp);
       send("speaker", { id: sp.id, name: sp.name, cam: sp.cam });
@@ -457,10 +543,33 @@ function Studio() {
   }
 
   // Handlers read the latest state through refs so the channel subscription never goes stale.
+  function onTalkState(p: { from: string; mic: boolean; cam: boolean }) {
+    talkState.current = { id: p.from, mic: !!p.mic, cam: !!p.cam };
+    const sp = speakerRef.current;
+    if (!sp || sp.id !== p.from) return;
+    const next: Speaker = { ...sp, mic: !!p.mic, cam: !!p.cam };
+    speakerRef.current = next; setSpeaker(next);
+    send("speaker", { id: next.id, name: next.name, cam: next.cam });
+  }
+
+  /** Remove a student (every tab of that account) from this class. */
+  function kick(id: string, name: string) {
+    if (!confirm(`Remove ${name} from this class? They will not be able to join this class again.`)) return;
+    const a = acct(id);
+    kicked.current.add(a);
+    send("kick", { to: id, user: a, room: roomId.current });
+    if (speakerRef.current && acct(speakerRef.current.id) === a) endTurn();
+    for (const pid of [...peers.current.keys()]) if (acct(pid) === a) closeStudent(pid);
+    setHands((h) => h.filter((x) => acct(x.id) !== a));
+    setStudents((st) => st.filter((x) => acct(x.id) !== a));
+  }
+
   const handlers = useRef<{ onSignal: (s: Signal) => void; onHello: (id: string) => void }>({ onSignal: () => {}, onHello: () => {} });
-  handlers.current.onHello = (id) => { void connectStudent(id); if (speakerRef.current) send("speaker", { id: speakerRef.current.id, name: speakerRef.current.name, cam: speakerRef.current.cam }); };
+  handlers.current.onHello = (id) => {
+    if (kicked.current.has(acct(id))) { send("kick", { to: id, user: acct(id), room: roomId.current }); return; }
+    void connectStudent(id); if (speakerRef.current) send("speaker", { id: speakerRef.current.id, name: speakerRef.current.name, cam: speakerRef.current.cam }); };
   handlers.current.onSignal = (sig) => {
-    if (sig.to !== EDU) return;
+    if (sig.to !== EDU || kicked.current.has(acct(sig.from))) return;
     if (sig.conn === "main") {
       const p = peers.current.get(sig.from);
       if (!p) return;
@@ -484,20 +593,23 @@ function Studio() {
     roomId.current = id;
     mainStream.current = new MediaStream();
     guestStream.current = new MediaStream();
+    kicked.current = new Set();
     const info: LiveInfo = { room: id, title: title.trim(), educator: educator.trim(), started_at: new Date().toISOString() };
 
     const ch = s.channel(roomTopic(id), { config: { broadcast: { self: false }, presence: { key: EDU } } });
     ch.on("broadcast", { event: "signal" }, ({ payload }) => handlers.current.onSignal(payload as Signal))
       .on("broadcast", { event: "hello" }, ({ payload }) => { const p = payload as { from?: string }; if (p.from) handlers.current.onHello(p.from); })
-      .on("broadcast", { event: "chat" }, ({ payload }) => setChat((c) => [...c, payload as ChatMsg].slice(-200)))
+      .on("broadcast", { event: "chat" }, ({ payload }) => { const m = payload as ChatMsg; if (!kicked.current.has(acct(String(m.from || "")))) setChat((c) => [...c, m].slice(-200)); })
+      .on("broadcast", { event: "talk-state" }, ({ payload }) => onTalkState(payload as { from: string; mic: boolean; cam: boolean }))
       .on("broadcast", { event: "hand" }, ({ payload }) => {
         const p = payload as { from: string; name: string };
+        if (kicked.current.has(acct(p.from))) return;
         setHands((h) => (h.some((x) => x.id === p.from) ? h : [...h, { id: p.from, name: p.name, at: Date.now() }]));
       })
       .on("broadcast", { event: "lower-hand" }, ({ payload }) => setHands((h) => h.filter((x) => x.id !== (payload as { from: string }).from)))
       .on("broadcast", { event: "turn-ended" }, ({ payload }) => endTurn((payload as { from: string }).from))
       .on("presence", { event: "sync" }, () => {
-        const m = readMembers(ch.presenceState()).filter((x) => x.role === "student");
+        const m = readMembers(ch.presenceState()).filter((x) => x.role === "student" && !kicked.current.has(acct(x.id)));
         setStudents(m);
         const ids = new Set(m.map((x) => x.id));
         for (const id2 of [...peers.current.keys()]) if (!ids.has(id2)) closeStudent(id2);
@@ -590,7 +702,8 @@ function Studio() {
   function allow(h: Hand) {
     if (talk.current || speakerRef.current) endTurn();
     setHands((x) => x.filter((y) => y.id !== h.id));
-    const sp: Speaker = { id: h.id, name: h.name, stream: new MediaStream(), cam: false };
+    talkState.current = null;
+    const sp: Speaker = { id: h.id, name: h.name, stream: new MediaStream(), cam: false, mic: true };
     speakerRef.current = sp; setSpeaker(sp);
     send("allow", { to: h.id });
   }
@@ -610,6 +723,9 @@ function Studio() {
   }
 
   const toast = hands[0];
+  // Where the camera circle covers the board (shown as a dashed guide, never streamed).
+  const guides: Guide[] = [];
+  if (source === "boardcircle") { const c = circleBox(corner); guides.push({ kind: "circle", x: c.x, y: c.y, w: c.d, h: c.d, label: "Camera" }); }
 
   return (
     <div className="lv">
@@ -622,11 +738,12 @@ function Studio() {
           <div><label htmlFor="lv-edu">Educator name</label><input id="lv-edu" value={educator} onChange={(e) => setEducator(e.target.value)} maxLength={80} placeholder="Your name" disabled={live} required /></div>
           <div>
             <label htmlFor="lv-src">Video source</label>
-            <select id="lv-src" value={source} disabled={busy} onChange={(e) => { const v = e.target.value as Source; setSource(v); if (v === "board" || v === "boardcam") setShowBoard(true); if (live || hasMedia) void applySource(v, camId); }}>
+            <select id="lv-src" value={source} disabled={busy} onChange={(e) => { const v = e.target.value as Source; setSource(v); if (isBoardSrc(v)) setShowBoard(true); if (live || hasMedia) void applySource(v, camId); }}>
               <option value="camera">Camera</option>
               <option value="screen">Screen share</option>
               <option value="both">Screen + camera (picture-in-picture)</option>
-              <option value="board">Board</option>
+              <option value="boardcircle">Board + camera (small circle) — best for board</option>
+              <option value="board">Board only</option>
               <option value="boardcam">Board + camera (side)</option>
             </select>
           </div>
@@ -644,6 +761,17 @@ function Studio() {
               {mics.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}
             </select>
           </div>
+          {source === "boardcircle" && (
+            <div>
+              <label htmlFor="lv-corner">Camera circle corner</label>
+              <select id="lv-corner" value={corner} onChange={(e) => setCorner(e.target.value as Corner)}>
+                <option value="br">Bottom right</option>
+                <option value="bl">Bottom left</option>
+                <option value="tr">Top right</option>
+                <option value="tl">Top left</option>
+              </select>
+            </div>
+          )}
           <div className="lv-hint">
             {cams.some((c) => !c.label) || cams.length === 0
               ? <button type="button" className="ad-ghost" onClick={() => void allowDevices()}>Allow camera &amp; mic to see device names</button>
@@ -668,7 +796,7 @@ function Studio() {
           <span className={`lv-pad ${pads.length ? "on" : ""}`}>{pads.length ? `📱 Writing pad connected${pads.length > 1 ? ` (${pads.length})` : ""}` : "No writing pad connected"}</span>
           {pads.length > 0 && (
             <label className="lv-follow" title="When on, panning / zooming on the phone or tablet moves what students see">
-              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow pad view
+              <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow pad view (you can still write here too)
             </label>
           )}
           <span className="lv-grow" />
@@ -682,7 +810,7 @@ function Studio() {
             <div>
               <p><b>Write on your phone or tablet.</b> Scan this, or open the link on the device, and sign in with this same admin account. What you write there appears on this board, and this laptop keeps doing the camera / screen and the streaming.</p>
               <p className="lv-url"><a href={padUrl} target="_blank" rel="noreferrer">{padUrl}</a></p>
-              <p className="ad-meta">Pick “Board” or “Board + camera (side)” as the video source so students see the writing. Tip: hold the device in landscape.</p>
+              <p className="ad-meta">Pick a “Board” video source so students see the writing. You can write on this laptop and on the phone at the same time. Tip: hold the device in landscape.</p>
             </div>
           </div>
         )}
@@ -694,10 +822,10 @@ function Studio() {
               <button type="button" className="ad-ghost lv-fsbtn" onClick={() => void toggleBoardFs()}>{boardFs ? "✕ Exit full screen" : "⛶ Full screen"}</button>
             </div>
             <div className="lv-bwrap" style={{ maxWidth: `calc(${boardFs ? "calc(100vh - 90px)" : "72vh"} * ${(source === "boardcam" ? SIDE_W : OUT_W) / OUT_H})` }}>
-              <BoardSurface board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} />
+              <BoardSurface board={board} link={link} pen={pen} setPen={setPen} onError={setMsg} guides={guides} />
             </div>
-            <p className="ad-meta">Students see exactly this view. Scroll to pan, Ctrl + scroll (or pinch) to zoom, hold Space and drag to move around. Paste (Ctrl+V) or drop a screenshot to add it; pick 🖱️ Select to move, resize (corner) or delete it.</p>
-            {source !== "board" && source !== "boardcam" && <p className="ad-meta">Students don’t see the board yet. Switch the video source to “Board” or “Board + camera (side)” — you can switch while live.</p>}
+            <p className="ad-meta">Students see exactly this view. Scroll to pan, Ctrl + scroll (or pinch) to zoom, hold Space and drag to move around. Paste (Ctrl+V) or drop a screenshot to add it; pick 🖱️ Select to move, resize (corner) or delete it, and 📌 Pin to keep a question fixed on screen while you move the board. 🔴 Pointer shows a red laser dot to students (not saved).</p>
+            {!isBoardSrc(source) && <p className="ad-meta">Students don’t see the board yet. Switch the video source to a “Board” option — you can switch while live.</p>}
           </div>
         )}
       </div>
@@ -709,7 +837,7 @@ function Studio() {
           {speaker && (
             <div className="lv-speaker">
               <video ref={speakerVideo} playsInline autoPlay className={speaker.cam ? "" : "lv-hide"} />
-              <div className="lv-speaker-bar"><span>🎙️ {speaker.name} is speaking</span><button type="button" className="ad-ghost" onClick={() => endTurn()}>End turn</button></div>
+              <div className="lv-speaker-bar"><span>🎙️ {speaker.name} is speaking · {speaker.mic ? "mic on" : "mic off"} · {speaker.cam ? "camera on" : "camera off"}</span><button type="button" className="ad-ghost" onClick={() => endTurn()}>End turn</button></div>
             </div>
           )}
         </div>
@@ -718,13 +846,15 @@ function Studio() {
           <div className="ad-card">
             <h3 className="lv-h">Doubts queue {hands.length > 0 && <em>{hands.length}</em>}</h3>
             {hands.length === 0 ? <p className="ad-meta">No raised hands.</p> : hands.map((h) => (
-              <div key={h.id} className="lv-row"><span>✋ {h.name}</span><span><button type="button" className="ad-ghost lv-ok" onClick={() => allow(h)}>Allow</button> <button type="button" className="ad-ghost" onClick={() => decline(h)}>Decline</button></span></div>
+              <div key={h.id} className="lv-row"><span>✋ {h.name}</span><span><button type="button" className="ad-ghost lv-ok" onClick={() => allow(h)}>Allow</button> <button type="button" className="ad-ghost" onClick={() => decline(h)}>Decline</button> <button type="button" className="ad-ghost lv-kick" title="Remove from class" onClick={() => kick(h.id, h.name)}>Remove</button></span></div>
             ))}
           </div>
           <div className="ad-card">
             <h3 className="lv-h">Students {students.length > 0 && <em>{students.length}</em>}</h3>
             {students.length === 0 ? <p className="ad-meta">{live ? "Waiting for students to join…" : "Start the class to see who joins."}</p> : (
-              <ul className="lv-list">{students.map((s) => <li key={s.id}>{s.name}{speaker?.id === s.id ? " 🎙️" : ""}</li>)}</ul>
+              <ul className="lv-list">{students.map((s) => (
+                <li key={s.id}><span>{s.name}{speaker?.id === s.id ? " 🎙️" : ""}</span><button type="button" className="lv-kick" title={`Remove ${s.name} from the class`} onClick={() => kick(s.id, s.name)}>Remove</button></li>
+              ))}</ul>
             )}
           </div>
           <div className="ad-card lv-chat">
@@ -769,7 +899,10 @@ const css = `
 .lv-h em{font-style:normal;font-size:12px;padding:1px 8px;border-radius:99px;background:rgba(34,211,238,.15);color:#7fe7f2}
 .lv-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid rgba(255,255,255,.07);font-size:14px}
 .lv-ok{border-color:rgba(34,211,238,.5);color:#7fe7f2}
-.lv-list{margin:0;padding-left:18px;font-size:14px;line-height:1.7;max-height:180px;overflow:auto}
+.lv-list{margin:0;padding:0;list-style:none;font-size:14px;line-height:1.7;max-height:220px;overflow:auto}
+.lv-list li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 0}
+.lv-kick{padding:2px 9px;border-radius:8px;border:1px solid rgba(244,63,94,.45);background:none;color:#fda4af;font-size:12px;cursor:pointer;font-family:inherit}
+.lv-kick:hover{background:rgba(244,63,94,.12)}
 .lv-msgs{height:240px;overflow:auto;display:flex;flex-direction:column;gap:6px;font-size:14px}
 .lv-msgs p{margin:0;line-height:1.4;word-break:break-word}
 .lv-msgs b{color:#7fe7f2;margin-right:4px}

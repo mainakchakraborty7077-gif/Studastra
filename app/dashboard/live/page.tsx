@@ -10,6 +10,20 @@ import { EDU, LOBBY, Peer, displayName, mediaError, newId, readLobby, roomTopic,
 
 type Hand = "none" | "raised" | "allowed" | "speaking";
 
+/** Classes this browser was removed from: never join them again. */
+const KICK_KEY = "studastra-live-removed";
+function removedRooms(): string[] {
+  try { const v = JSON.parse(localStorage.getItem(KICK_KEY) || "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(-50) : []; } catch { return []; }
+}
+function markRemoved(room: string) {
+  try { const list = removedRooms().filter((r) => r !== room); list.push(room); localStorage.setItem(KICK_KEY, JSON.stringify(list.slice(-50))); } catch { /* storage blocked */ }
+  try { sessionStorage.setItem(`${KICK_KEY}-${room}`, "1"); } catch { /* ignore */ }
+}
+function wasRemoved(room: string) {
+  try { if (sessionStorage.getItem(`${KICK_KEY}-${room}`)) return true; } catch { /* ignore */ }
+  return removedRooms().includes(room);
+}
+
 export default function StudentLivePage() {
   const router = useRouter();
   const [me, setMe] = useState<{ id: string; name: string } | null>(null);
@@ -17,11 +31,14 @@ export default function StudentLivePage() {
   const [lobbyReady, setLobbyReady] = useState(false);
   const [wanted, setWanted] = useState<string | null>(null);
   const [info, setInfo] = useState<LiveInfo | null>(null);
-  const [state, setState] = useState<"waiting" | "connecting" | "watching" | "ended">("waiting");
+  const [state, setState] = useState<"waiting" | "connecting" | "watching" | "ended" | "removed">("waiting");
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [text, setText] = useState("");
   const [hand, setHand] = useState<Hand>("none");
   const [withCam, setWithCam] = useState(false);
+  // While talking: the student's own mic / camera switches.
+  const [micOn, setMicOn] = useState(true);
+  const [camOn, setCamOn] = useState(false);
   const [speaker, setSpeaker] = useState<{ id: string; name: string; cam: boolean } | null>(null);
   const [note, setNote] = useState("");
   const [needTap, setNeedTap] = useState(false);
@@ -38,7 +55,7 @@ export default function StudentLivePage() {
   const room = useRef<RealtimeChannel | null>(null);
   const main = useRef<Peer | null>(null);
   const meta = useRef<{ main: string; guest: string } | null>(null);
-  const talk = useRef<{ peer: Peer; stream: MediaStream } | null>(null);
+  const talk = useRef<{ peer: Peer; stream: MediaStream; vs: RTCRtpSender | null } | null>(null);
   const retry = useRef<number | null>(null);
   const meRef = useRef<{ id: string; name: string } | null>(null);
   const handRef = useRef<Hand>("none");
@@ -70,7 +87,11 @@ export default function StudentLivePage() {
   // Pick the class: the one in the link, otherwise the newest live one.
   useEffect(() => {
     if (info) return;
-    const pick = (wanted && classes.find((c) => c.room === wanted)) || (!wanted ? classes[0] : undefined) || (wanted && lobbyReady && classes.length ? classes[0] : undefined);
+    const open = classes.filter((c) => !wasRemoved(c.room));
+    const linked = wanted ? classes.find((c) => c.room === wanted) : undefined;
+    // A class this student was removed from: say so instead of joining it.
+    if (linked && wasRemoved(linked.room)) { setInfo(linked); setState("removed"); return; }
+    const pick = linked || (!wanted ? open[0] : undefined) || (wanted && lobbyReady && open.length ? open[0] : undefined);
     if (pick) { setInfo(pick); setState("connecting"); }
   }, [classes, wanted, info, lobbyReady]);
 
@@ -97,7 +118,46 @@ export default function StudentLivePage() {
     if (t) { t.peer.close(); t.stream.getTracks().forEach((x) => x.stop()); talk.current = null; }
     if (selfVideo.current) selfVideo.current.srcObject = null;
     if (tell && meRef.current) send("turn-ended", { from: meRef.current.id });
-    setHand("none");
+    setHand("none"); setCamOn(false); setMicOn(true);
+  }
+
+  function sendTalkState() {
+    const t = talk.current, m = meRef.current;
+    if (!t || !m) return;
+    const a = t.stream.getAudioTracks()[0], v = t.stream.getVideoTracks()[0];
+    send("talk-state", { from: m.id, mic: !!a && a.enabled, cam: !!v && v.enabled && v.readyState === "live" });
+  }
+
+  function toggleMic() {
+    const a = talk.current?.stream.getAudioTracks()[0];
+    if (!a) return;
+    a.enabled = !a.enabled;
+    setMicOn(a.enabled);
+    sendTalkState();
+  }
+
+  async function toggleCam() {
+    const t = talk.current;
+    if (!t) return;
+    const v = t.stream.getVideoTracks()[0];
+    if (v && v.readyState === "live") {
+      v.enabled = !v.enabled;
+      setCamOn(v.enabled);
+      sendTalkState();
+      return;
+    }
+    // Joined with audio only: open the camera now and put it in the video slot (no reconnect needed).
+    try {
+      const cs = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } } });
+      const track = cs.getVideoTracks()[0];
+      if (talk.current !== t) { track.stop(); return; }
+      if (v) { t.stream.removeTrack(v); v.stop(); }
+      t.stream.addTrack(track);
+      if (t.vs) await t.vs.replaceTrack(track);
+      if (selfVideo.current) { selfVideo.current.srcObject = t.stream; void selfVideo.current.play().catch(() => {}); }
+      setCamOn(true);
+      sendTalkState();
+    } catch (e) { setNote(mediaError(e)); }
   }
 
   async function startTalk() {
@@ -106,14 +166,20 @@ export default function StudentLivePage() {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: withCamRef.current ? { width: { ideal: 640 }, height: { ideal: 480 } } : false });
       const peer = new Peer();
-      talk.current = { peer, stream };
-      stream.getTracks().forEach((t) => peer.pc.addTrack(t, stream));
-      if (selfVideo.current && stream.getVideoTracks().length) { selfVideo.current.srcObject = stream; void selfVideo.current.play().catch(() => {}); }
+      stream.getAudioTracks().forEach((t) => peer.pc.addTrack(t, stream));
+      // Always offer a video slot, so the camera can be turned on later without reconnecting.
+      const vt = stream.getVideoTracks()[0];
+      const vs = vt ? peer.pc.addTrack(vt, stream) : peer.pc.addTransceiver("video", { direction: "sendonly", streams: [stream] }).sender;
+      talk.current = { peer, stream, vs };
+      setMicOn(true); setCamOn(!!vt);
+      if (selfVideo.current && vt) { selfVideo.current.srcObject = stream; void selfVideo.current.play().catch(() => {}); }
       peer.pc.onicecandidate = (e) => { if (e.candidate) send("signal", { from: m.id, to: EDU, conn: "talk", kind: "ice", cand: e.candidate.toJSON() }); };
       peer.pc.onconnectionstatechange = () => { if (peer.pc.connectionState === "failed") { stopTalk(true); setNote("Your mic connection dropped. Raise your hand again to retry."); } };
       const offer = await peer.pc.createOffer();
       await peer.pc.setLocalDescription(offer);
       send("signal", { from: m.id, to: EDU, conn: "talk", kind: "offer", sdp: peer.pc.localDescription?.toJSON() ?? offer });
+      sendTalkState();
+      window.setTimeout(sendTalkState, 1500); // again, in case the first one beat the connection
       setHand("speaking");
       setNote("You're live! The educator can hear you.");
     } catch (e) {
@@ -169,7 +235,7 @@ export default function StudentLivePage() {
 
   // Join the class room once we know who we are and which class.
   useEffect(() => {
-    if (!info || !me) return;
+    if (!info || !me || wasRemoved(info.room)) return;
     const s = createClient();
     const ch = s.channel(roomTopic(info.room), { config: { broadcast: { self: false }, presence: { key: me.id } } });
     ch.on("broadcast", { event: "signal" }, ({ payload }) => handlers.current.onSignal(payload as Signal))
@@ -191,6 +257,17 @@ export default function StudentLivePage() {
         if ((payload as { to: string }).to !== me.id) return;
         stopTalk(false); setNote("Your turn has ended. Thanks for asking!");
       })
+      .on("broadcast", { event: "kick" }, ({ payload }) => {
+        const p = payload as { to?: string; user?: string; room?: string };
+        if (p.room && p.room !== info.room) return;
+        if (p.to !== me.id && p.user !== me.id.split("-")[0]) return;
+        markRemoved(info.room);
+        if (retry.current) { window.clearTimeout(retry.current); retry.current = null; }
+        stopTalk(false); main.current?.close(); main.current = null;
+        if (mainVideo.current) mainVideo.current.srcObject = null;
+        void ch.untrack(); void s.removeChannel(ch); room.current = null;
+        setState("removed"); setSpeaker(null); setNote("");
+      })
       .on("broadcast", { event: "ended" }, () => {
         stopTalk(false); main.current?.close(); main.current = null;
         if (mainVideo.current) mainVideo.current.srcObject = null;
@@ -211,7 +288,7 @@ export default function StudentLivePage() {
 
   // The educator's lobby presence vanishing (tab closed, network lost) also means the class is over.
   useEffect(() => {
-    if (!info || !lobbyReady || state === "ended") return;
+    if (!info || !lobbyReady || state === "ended" || state === "removed") return;
     if (!classes.some((c) => c.room === info.room)) {
       const t = window.setTimeout(() => setState((s) => (s === "ended" ? s : "ended")), 15000);
       return () => window.clearTimeout(t);
@@ -326,7 +403,7 @@ export default function StudentLivePage() {
           <>
             <header className="sl-head">
               <div>
-                <span className={`sl-badge ${state === "ended" ? "off" : ""}`}>{state === "ended" ? "ENDED" : "● LIVE"}</span>
+                <span className={`sl-badge ${state === "ended" || state === "removed" ? "off" : ""}`}>{state === "ended" ? "ENDED" : state === "removed" ? "REMOVED" : "● LIVE"}</span>
                 <h1 className="sl-title">{info.title}</h1>
                 <p className="sl-sub">by {info.educator}</p>
               </div>
@@ -340,13 +417,15 @@ export default function StudentLivePage() {
                     <div className="sl-overlay">
                       {state === "ended"
                         ? <><p>This class has ended. See you next time! ✨</p><button type="button" className="sl-btn" onClick={rejoin}>Look for another class</button></>
-                        : <p>Connecting to the class…</p>}
+                        : state === "removed"
+                          ? <><p>You were removed from the class by the educator.</p><Link className="sl-btn" href="/dashboard">Back to dashboard</Link></>
+                          : <p>Connecting to the class…</p>}
                     </div>
                   )}
                   {needTap && state === "watching" && <button type="button" className="sl-tap" onClick={() => { void mainVideo.current?.play(); void guestAudio.current?.play().catch(() => {}); setNeedTap(false); }}>🔊 Tap to turn on sound</button>}
                   <div className={`sl-guest ${otherSpeaker?.cam ? "" : "hide"}`}><video ref={guestVideo} playsInline autoPlay muted /></div>
                   {otherSpeaker && fs && <p className="sl-speaking sl-fs-speaking">🎙️ {otherSpeaker.name} is asking a doubt</p>}
-                  <video ref={selfVideo} className={`sl-self ${hand === "speaking" && withCam ? "" : "hide"}`} playsInline autoPlay muted />
+                  <video ref={selfVideo} className={`sl-self ${hand === "speaking" && camOn ? "" : "hide"}`} playsInline autoPlay muted />
                   {state === "watching" && (
                     <button type="button" className="sl-fsbtn" onClick={() => void toggleFullscreen()} aria-label={fs ? "Exit fullscreen" : "Fullscreen"} title={fs ? "Exit fullscreen (double-tap video)" : "Fullscreen (or double-tap the video)"}>
                       {fs ? "✕ Exit" : "⛶ Fullscreen"}
@@ -356,12 +435,18 @@ export default function StudentLivePage() {
                 <audio ref={guestAudio} autoPlay />
                 {otherSpeaker && <p className="sl-speaking">🎙️ {otherSpeaker.name} is asking a doubt</p>}
 
-                {state !== "ended" && (
+                {state !== "ended" && state !== "removed" && (
                   <div className="sl-controls">
                     <button type="button" className={`sl-btn ${hand !== "none" ? "on" : ""}`} onClick={raise} disabled={state !== "watching" && hand === "none"}>
                       {hand === "none" ? "✋ Ask a doubt / Raise hand" : hand === "raised" ? "Lower hand" : hand === "allowed" ? "Connecting your mic…" : "⏹ Stop talking"}
                     </button>
                     {hand === "none" && <label className="sl-check"><input type="checkbox" checked={withCam} onChange={(e) => setWithCam(e.target.checked)} /> Turn on my camera when I talk</label>}
+                    {hand === "speaking" && (
+                      <>
+                        <button type="button" className={`sl-btn sl-tog ${micOn ? "" : "off"}`} onClick={toggleMic} aria-pressed={micOn}>{micOn ? "🎙️ Mic on" : "🔇 Mic off"}</button>
+                        <button type="button" className={`sl-btn sl-tog ${camOn ? "" : "off"}`} onClick={() => void toggleCam()} aria-pressed={camOn}>{camOn ? "📷 Video on" : "🚫 Video off"}</button>
+                      </>
+                    )}
                   </div>
                 )}
                 {note && <p className="sl-note" role="status">{note}</p>}
@@ -375,8 +460,8 @@ export default function StudentLivePage() {
                   <div ref={chatEnd} />
                 </div>
                 <form onSubmit={sendChat} className="sl-send">
-                  <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" maxLength={500} disabled={state === "ended"} />
-                  <button className="sl-btn" disabled={state === "ended" || !text.trim()}>Send</button>
+                  <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Type a message" maxLength={500} disabled={state === "ended" || state === "removed"} />
+                  <button className="sl-btn" disabled={state === "ended" || state === "removed" || !text.trim()}>Send</button>
                 </form>
               </div>
             </div>
@@ -424,6 +509,9 @@ const css = `
 .sl-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 18px;border:0;border-radius:12px;background:linear-gradient(135deg,#f7d58c,#f2c46d);color:#2a1d03;font-weight:700;font-size:15px;cursor:pointer;font-family:inherit}
 .sl-btn.on{background:linear-gradient(135deg,#b9a6ff,#7c5cff);color:#fff}
 .sl-btn:disabled{opacity:.55;cursor:default}
+.sl-tog{padding:9px 14px;background:rgba(95,227,240,.16);color:#d9fbff;border:1px solid rgba(95,227,240,.45)}
+.sl-tog.off{background:rgba(244,63,94,.14);color:#fecdd3;border-color:rgba(244,63,94,.45)}
+a.sl-btn{text-decoration:none}
 .sl-check{display:flex;align-items:center;gap:8px;font-size:14px;color:rgba(244,241,255,.75)}
 .sl-note{margin:12px 4px 0;padding:10px 14px;border-radius:12px;background:rgba(124,92,255,.12);border:1px solid rgba(164,139,255,.3);font-size:14px}
 .sl-h{margin:0 0 10px;font-size:17px}

@@ -1,7 +1,7 @@
 "use client";
 
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
-import { Board, bid, r1, type Bg, type Img, type Op, type SyncPage, type Tool, type DrawTool } from "@/lib/board";
+import { Board, bid, boxOf, r1, type Bg, type Box, type Img, type Op, type SyncPage, type Tool, type DrawTool } from "@/lib/board";
 
 /**
  * Links the studio's board and the writing pad over one Supabase Realtime channel.
@@ -18,7 +18,8 @@ import { Board, bid, r1, type Bg, type Img, type Op, type SyncPage, type Tool, t
  */
 
 export type Role = "studio" | "pad";
-export type LinkPeer = { id: string; role: Role; title: string; device: string; cam: boolean };
+/** cam = studio streams "Board + camera (side)" (4:3 board); circle = corner of the small round camera ("" when off). */
+export type LinkPeer = { id: string; role: Role; title: string; device: string; cam: boolean; circle: string };
 const topic = (uid: string) => `live-board-${uid}`;
 const MAX_SYNC_BYTES = 120_000;
 const CHUNK = 120_000;
@@ -30,7 +31,7 @@ export class BoardLink {
   private outbox: Record<string, unknown>[] = [];
   private timer: number;
   private turn = 0;
-  private meta: { title: string; device: string; cam: boolean } = { title: "", device: "", cam: false };
+  private meta: { title: string; device: string; cam: boolean; circle: string } = { title: "", device: "", cam: false, circle: "" };
   private subscribed = false;
   private wantSync = false;
   private incoming = new Map<string, { n: number; parts: string[]; got: number; at: number }>();
@@ -137,7 +138,7 @@ export class BoardLink {
       for (const raw of list as unknown[]) {
         const p = raw as Partial<LinkPeer>;
         if (p && typeof p.id === "string" && p.id !== this.id && (p.role === "studio" || p.role === "pad")) {
-          out.push({ id: p.id, role: p.role, title: String(p.title || ""), device: String(p.device || ""), cam: !!p.cam });
+          out.push({ id: p.id, role: p.role, title: String(p.title || ""), device: String(p.device || ""), cam: !!p.cam, circle: String(p.circle || "") });
         }
       }
     }
@@ -145,7 +146,7 @@ export class BoardLink {
   }
 
   /** Update what this side shows the other (class title, camera corner on/off). */
-  setMeta(m: Partial<{ title: string; device: string; cam: boolean }>) {
+  setMeta(m: Partial<{ title: string; device: string; cam: boolean; circle: string }>) {
     this.meta = { ...this.meta, ...m };
     if (this.subscribed) void this.ch.track({ id: this.id, role: this.role, ...this.meta });
   }
@@ -161,6 +162,13 @@ export class BoardLink {
     // Only the newest view / live image position matters.
     if (op.t === "v" && last?.t === "v") { this.ops[this.ops.length - 1] = op; return; }
     if (op.t === "im" && !op.a && last?.t === "im" && !last.a && last.id === op.id) { this.ops[this.ops.length - 1] = op; return; }
+    if (op.t === "lz") {
+      // Laser points: merge into the pending batch of the same pointer.
+      const prev = this.ops.find((o) => o.t === "lz" && o.id === op.id && !o.d) as Extract<Op, { t: "lz" }> | undefined;
+      if (prev) { for (const v of op.p) prev.p.push(v); if (op.d) prev.d = 1; return; }
+      this.ops.push({ ...op, p: [...op.p] });
+      return;
+    }
     if (op.t === "s" && last && last.t === "s" && last.id === op.id && !last.d) {
       for (const v of op.p) last.p.push(v);
       if (op.d) last.d = 1;
@@ -223,13 +231,13 @@ export class BoardLink {
 }
 
 /** Actions from the toolbar: applied here and sent to the other side. */
-export function boardAction(board: Board, link: BoardLink | null, a: { k: "undo" | "redo" | "clear" | "prev" | "next" | "add" | "delimg" } | { k: "bg"; bg: Bg }) {
+export function boardAction(board: Board, link: BoardLink | null, a: { k: "undo" | "redo" | "clear" | "prev" | "next" | "add" | "delimg" | "pin" } | { k: "bg"; bg: Bg }) {
   const pg = board.cur;
   const out = (op: Op) => link?.send(op);
   switch (a.k) {
     case "undo": { const id = board.topUndo(); if (id && board.undo(pg, id)) out({ t: "undo", pg, a: id }); break; }
     case "redo": { const id = board.topRedo(); if (id && board.redo(pg, id)) out({ t: "redo", pg, a: id }); break; }
-    case "clear": { const id = bid(); board.clear(pg, id); out({ t: "clear", pg, a: id }); break; }
+    case "clear": { const id = bid(); board.mine.add(id); board.clear(pg, id); out({ t: "clear", pg, a: id }); break; }
     case "prev": if (pg > 0) { board.goto(pg - 1); out({ t: "goto", n: pg - 1 }); } break;
     case "next": if (pg < board.pages.length - 1) { board.goto(pg + 1); out({ t: "goto", n: pg + 1 }); } break;
     case "add": board.addPage(pg + 1); out({ t: "add", at: pg + 1 }); break;
@@ -237,7 +245,37 @@ export function boardAction(board: Board, link: BoardLink | null, a: { k: "undo"
     case "delimg": {
       const id = board.selected;
       const act = bid();
+      board.mine.add(act);
       if (id && board.deleteImage(pg, id, act)) out({ t: "idel", pg, id, a: act });
+      break;
+    }
+    case "pin": {
+      const im = board.selected ? board.page.images.find((x) => x.id === board.selected) : null;
+      if (!im) break;
+      const act = bid();
+      board.mine.add(act);
+      const z = board.view.z;
+      let p: Box | null, b: Box;
+      if (im.pin) {
+        // Unpin: it drops into the board exactly where it shows now.
+        const [sx, sy, sw, sh] = board.pinRect(im);
+        const [wx, wy] = board.toWorld(sx, sy);
+        b = [r1(wx), r1(wy), r1(sw / z), r1(sh / z)];
+        p = null;
+      } else {
+        // Pin: keep it where it shows now, but inside what students see and not too big.
+        const fw = board.frameW, fh = board.frameH;
+        const [sx0, sy0] = board.toScreen(im.x, im.y);
+        let sw = im.w * z, sh = im.h * z;
+        const k = Math.min(1, (fw * 0.6) / sw, (fh * 0.7) / sh);
+        sw *= k; sh *= k;
+        const cl = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+        const dx = cl(sx0 - board.W / 2, -fw / 2 + 8, fw / 2 - sw - 8);
+        const dy = cl(sy0 - board.H / 2, -fh / 2 + 8, fh / 2 - sh - 8);
+        p = [r1(dx), r1(dy), r1(sw), r1(sh)];
+        b = boxOf(im);
+      }
+      if (board.pinImage(pg, im.id, p, b, act)) out({ t: "pin", pg, id: im.id, p, b, a: act });
       break;
     }
   }
@@ -285,6 +323,7 @@ export async function addImageFile(board: Board, link: BoardLink | null, file: B
   const im: Img = { id: bid(), x: r1(v.cx - iw / 2), y: r1(v.cy - ih / 2), w: iw, h: ih };
   const pg = board.cur;
   board.setImageData(im.id, data);
+  board.mine.add(im.id);
   board.addImage(pg, im);
   board.select(im.id);
   link?.addImage(pg, im, data);

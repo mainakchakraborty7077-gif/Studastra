@@ -27,7 +27,10 @@ const typing = (t: EventTarget | null) => {
  * Desktop: wheel pans, ctrl / pinch + wheel zooms, space + drag, middle or right drag,
  * or the Hand tool pans. Image handles are DOM, so they never show in the stream.
  */
-export function BoardSurface({ board, link, pen, setPen, onError, className }: { board: Board; link: BoardLink | null; pen: Pen; setPen?: (p: Pen) => void; onError?: (m: string) => void; className?: string }) {
+/** A guide drawn over the board (DOM only, never streamed), in the board canvas's output pixels. */
+export type Guide = { kind: "circle" | "rect"; x: number; y: number; w: number; h: number; label?: string };
+
+export function BoardSurface({ board, link, pen, setPen, onError, className, fill, guides }: { board: Board; link: BoardLink | null; pen: Pen; setPen?: (p: Pen) => void; onError?: (m: string) => void; className?: string; fill?: boolean; guides?: Guide[] }) {
   const box = useRef<HTMLDivElement>(null);
   const sel = useRef<HTMLDivElement>(null);
   const penRef = useRef(pen);
@@ -68,8 +71,9 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
       if (!o) return;
       const im = board.selected ? board.page.images.find((x) => x.id === board.selected) : null;
       if (!im) { o.style.display = "none"; return; }
-      const [x0, y0] = board.toScreen(im.x, im.y);
-      const [x1, y1] = board.toScreen(im.x + im.w, im.y + im.h);
+      const [x0, y0, sw, sh] = board.screenRect(im);
+      const x1 = x0 + sw, y1 = y0 + sh;
+      o.classList.toggle("pinned", !!im.pin);
       o.style.display = "block";
       o.style.left = `${(x0 / board.W) * 100}%`;
       o.style.top = `${(y0 / board.H) * 100}%`;
@@ -83,12 +87,16 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
     type Pt = { x: number; y: number };
     let active: { pointer: number; type: string; id: string; lx: number; ly: number } | null = null;
     let pan: { pointer: number; x: number; y: number; v: View } | null = null;
-    let move: { pointer: number; id: string; mode: "move" | "resize"; wx: number; wy: number; b0: Box; b: Box } | null = null;
+    // s = a pinned image: its box is in screen space (output px from the centre), so the move is too.
+    let move: { pointer: number; id: string; mode: "move" | "resize"; wx: number; wy: number; sx: number; sy: number; s: boolean; b0: Box; b: Box } | null = null;
+    let laser: { pointer: number; id: string; lx: number; ly: number } | null = null;
     let gesture: { a: number; b: number; mid: Pt; dist: number; v: View } | null = null;
     let penSeen = false;
     let blockTouch = false;
     let space = false;
     const touches = new Map<number, Pt>();
+    // While this device is drawing / panning, a followed view from the pad waits.
+    const syncHold = () => board.setHold(!!(active || pan || move || gesture));
 
     const px = (e: { clientX: number; clientY: number }): Pt => {
       const r = canvas.getBoundingClientRect();
@@ -110,6 +118,13 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
       board.strokePoints(o);
       linkRef.current?.send(o);
     };
+    const endLaser = () => {
+      if (!laser) return;
+      const o = { t: "lz" as const, id: laser.id, p: [] as number[], d: 1 as const };
+      laser = null;
+      board.laserPoints(o);
+      linkRef.current?.send(o);
+    };
     const cancel = () => {
       if (!active) return;
       board.cancelStroke(active.id);
@@ -122,8 +137,10 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
       const pg = board.cur;
       if (m.b.some((v, i) => v !== m.b0[i])) {
         const a = bid();
-        board.moveImage(pg, m.id, m.b, a, m.b0);
-        linkRef.current?.send({ t: "im", pg, id: m.id, b: m.b, a, f: m.b0 });
+        board.mine.add(a);
+        const s = m.s ? (1 as const) : undefined;
+        board.moveImage(pg, m.id, m.b, a, m.b0, s);
+        linkRef.current?.send({ t: "im", pg, id: m.id, b: m.b, a, f: m.b0, ...(s ? { s } : {}) });
       }
     };
     const cursor = () => {
@@ -146,8 +163,10 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
           if (active?.type === "touch") cancel();
           if (pan && touches.has(pan.pointer)) pan = null;
           if (move && touches.has(move.pointer)) endMove();
+          if (laser && touches.has(laser.pointer)) endLaser();
           blockTouch = true;
           startGesture();
+          syncHold();
           e.preventDefault();
           return;
         }
@@ -155,37 +174,50 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
         if (penSeen && tool !== "hand" && tool !== "select") return; // palm / finger while a stylus is in use
       }
       if (e.pointerType === "pen") { penSeen = true; if (active && active.type === "touch") cancel(); }
-      if (active || pan || move) return;
+      if (active || pan || move || laser) return;
       const mousePan = e.pointerType === "mouse" && (e.button === 1 || e.button === 2 || (e.button === 0 && space));
       if (e.pointerType === "mouse" && e.button !== 0 && !mousePan) return;
       e.preventDefault();
       try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-      if (mousePan || tool === "hand") { pan = { pointer: e.pointerId, x: p.x, y: p.y, v: { ...board.view } }; cursor(); return; }
+      if (mousePan || tool === "hand") { pan = { pointer: e.pointerId, x: p.x, y: p.y, v: { ...board.view } }; cursor(); syncHold(); return; }
+      if (tool === "laser") {
+        const [x, y] = board.toWorld(p.x, p.y);
+        laser = { pointer: e.pointerId, id: bid(), lx: p.x, ly: p.y };
+        const o = { t: "lz" as const, id: laser.id, p: [r1(x), r1(y)] };
+        board.laserPoints(o);
+        linkRef.current?.send(o);
+        return;
+      }
       if (tool === "select") {
         const [wx, wy] = board.toWorld(p.x, p.y);
+        const boxOfIm = (m: { x: number; y: number; w: number; h: number; pin?: Box | null }): Box => (m.pin ? [...m.pin] as Box : [m.x, m.y, m.w, m.h]);
         const cur = board.selected ? board.page.images.find((x) => x.id === board.selected) : null;
         if (cur) {
-          const [hx, hy] = board.toScreen(cur.x + cur.w, cur.y + cur.h);
+          const [sx, sy, sw, sh] = board.screenRect(cur);
           const r = 22 * scale();
-          if (Math.abs(p.x - hx) <= r && Math.abs(p.y - hy) <= r) {
-            move = { pointer: e.pointerId, id: cur.id, mode: "resize", wx, wy, b0: [cur.x, cur.y, cur.w, cur.h], b: [cur.x, cur.y, cur.w, cur.h] };
+          if (Math.abs(p.x - (sx + sw)) <= r && Math.abs(p.y - (sy + sh)) <= r) {
+            move = { pointer: e.pointerId, id: cur.id, mode: "resize", wx, wy, sx: p.x, sy: p.y, s: !!cur.pin, b0: boxOfIm(cur), b: boxOfIm(cur) };
+            syncHold();
             return;
           }
         }
-        const hit = board.imageAt(wx, wy);
+        const hit = board.hitImage(p.x, p.y);
         if (hit) {
           board.select(hit.id);
-          move = { pointer: e.pointerId, id: hit.id, mode: "move", wx, wy, b0: [hit.x, hit.y, hit.w, hit.h], b: [hit.x, hit.y, hit.w, hit.h] };
+          move = { pointer: e.pointerId, id: hit.id, mode: "move", wx, wy, sx: p.x, sy: p.y, s: !!hit.pin, b0: boxOfIm(hit), b: boxOfIm(hit) };
         } else {
           board.select(null);
           pan = { pointer: e.pointerId, x: p.x, y: p.y, v: { ...board.view } };
           cursor();
         }
+        syncHold();
         return;
       }
       const [x, y, pr] = point(e);
       active = { pointer: e.pointerId, type: e.pointerType, id: bid(), lx: p.x, ly: p.y };
+      board.mine.add(active.id);
       emit({ id: active.id, p: [x, y, pr], first: true });
+      syncHold();
     };
 
     const moveH = (e: PointerEvent) => {
@@ -212,15 +244,36 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
       if (move && e.pointerId === move.pointer) {
         e.preventDefault();
         const p = px(e);
-        const [wx, wy] = board.toWorld(p.x, p.y);
         const [x, y, w, h] = move.b0;
-        if (move.mode === "move") move.b = [r1(x + wx - move.wx), r1(y + wy - move.wy), w, h];
-        else {
-          const nw = Math.max(24 / board.view.z, w + (wx - move.wx));
-          move.b = [x, y, r1(nw), r1((nw * h) / w)];
+        if (move.s) {
+          // Pinned: move / resize in screen pixels.
+          if (move.mode === "move") move.b = [r1(x + p.x - move.sx), r1(y + p.y - move.sy), w, h];
+          else { const nw = Math.max(40, w + (p.x - move.sx)); move.b = [x, y, r1(nw), r1((nw * h) / w)]; }
+        } else {
+          const [wx, wy] = board.toWorld(p.x, p.y);
+          if (move.mode === "move") move.b = [r1(x + wx - move.wx), r1(y + wy - move.wy), w, h];
+          else {
+            const nw = Math.max(24 / board.view.z, w + (wx - move.wx));
+            move.b = [x, y, r1(nw), r1((nw * h) / w)];
+          }
         }
-        board.moveImage(board.cur, move.id, move.b);
-        linkRef.current?.send({ t: "im", pg: board.cur, id: move.id, b: move.b });
+        const s = move.s ? (1 as const) : undefined;
+        board.moveImage(board.cur, move.id, move.b, undefined, undefined, s);
+        linkRef.current?.send({ t: "im", pg: board.cur, id: move.id, b: move.b, ...(s ? { s } : {}) });
+        return;
+      }
+      if (laser && e.pointerId === laser.pointer) {
+        e.preventDefault();
+        const evs = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+        const pts: number[] = [];
+        for (const ev of evs.length ? evs : [e]) {
+          const p = px(ev);
+          if (Math.abs(p.x - laser.lx) < 2 && Math.abs(p.y - laser.ly) < 2) continue;
+          laser.lx = p.x; laser.ly = p.y;
+          const [x, y] = board.toWorld(p.x, p.y);
+          pts.push(r1(x), r1(y));
+        }
+        if (pts.length) { const o = { t: "lz" as const, id: laser.id, p: pts }; board.laserPoints(o); linkRef.current?.send(o); }
         return;
       }
       if (!active || e.pointerId !== active.pointer) return;
@@ -247,12 +300,14 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
         }
         if (touches.size === 0) blockTouch = false;
       }
-      if (pan && e.pointerId === pan.pointer) { pan = null; cursor(); return; }
-      if (move && e.pointerId === move.pointer) { endMove(); return; }
-      if (!active || e.pointerId !== active.pointer) return;
+      if (laser && e.pointerId === laser.pointer) endLaser();
+      if (pan && e.pointerId === pan.pointer) { pan = null; cursor(); syncHold(); return; }
+      if (move && e.pointerId === move.pointer) { endMove(); syncHold(); return; }
+      if (!active || e.pointerId !== active.pointer) { syncHold(); return; }
       const id = active.id;
       active = null;
       emit({ id, p: [], d: 1 });
+      syncHold();
     };
 
     const wheel = (e: WheelEvent) => {
@@ -331,7 +386,8 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
     cursor();
     cursorRef.current = cursor;
     return () => {
-      cancel(); endMove();
+      cancel(); endMove(); endLaser();
+      board.setHold(false);
       unsub();
       cursorRef.current = () => {};
       canvas.removeEventListener("pointerdown", down);
@@ -354,8 +410,13 @@ export function BoardSurface({ board, link, pen, setPen, onError, className }: {
   }, [board]);
 
   return (
-    <div ref={box} className={`bk-surface ${drag ? "drag" : ""} ${className || ""}`} style={{ aspectRatio: `${board.W} / ${board.H}` }}>
+    <div ref={box} className={`bk-surface ${fill ? "fill" : ""} ${drag ? "drag" : ""} ${className || ""}`} style={fill ? undefined : { aspectRatio: `${board.W} / ${board.H}` }}>
       <style>{surfaceCss}</style>
+      {guides?.map((g, i) => (
+        <div key={i} className={`bk-guide ${g.kind}`} aria-hidden="true" style={{ left: `${(g.x / board.W) * 100}%`, top: `${(g.y / board.H) * 100}%`, width: `${(g.w / board.W) * 100}%`, height: `${(g.h / board.H) * 100}%` }}>
+          {g.label && <span>{g.label}</span>}
+        </div>
+      ))}
       <div ref={sel} className="bk-sel" style={{ display: "none" }}>
         <i className="bk-h" aria-hidden="true" />
         <button type="button" className="bk-x" aria-label="Delete image" title="Delete image" onPointerDown={(e) => e.stopPropagation()} onClick={() => boardAction(board, linkRef.current, { k: "delimg" })}>✕</button>
@@ -371,6 +432,7 @@ const TOOLS: { t: Tool; label: string; icon: string }[] = [
   { t: "eraser", label: "Eraser", icon: "🧽" },
   { t: "select", label: "Select / move image", icon: "🖱️" },
   { t: "hand", label: "Hand (pan)", icon: "✋" },
+  { t: "laser", label: "Pointer (laser, not saved)", icon: "🔴" },
 ];
 
 export function BoardToolbar({ board, link, pen, setPen, big, onError }: { board: Board; link: BoardLink | null; pen: Pen; setPen: (p: Pen) => void; big?: boolean; onError?: (m: string) => void }) {
@@ -404,6 +466,7 @@ export function BoardToolbar({ board, link, pen, setPen, big, onError }: { board
     if (cam.current) cam.current.value = "";
   };
   const zoomBy = (k: number) => board.zoomAt(k);
+  const selImg = board.selected ? page.images.find((x) => x.id === board.selected) : null;
   return (
     <div className={`bk-bar ${big ? "big" : ""}`}>
       <style>{barCss}</style>
@@ -431,6 +494,9 @@ export function BoardToolbar({ board, link, pen, setPen, big, onError }: { board
       <div className="bk-grp">
         <button type="button" title="Add image (or paste / drop one on the board)" aria-label="Add image" onClick={() => file.current?.click()}>🖼️{big ? "" : <span> Image</span>}</button>
         {big && <button type="button" title="Take a photo" aria-label="Take a photo" onClick={() => cam.current?.click()}>📷</button>}
+        {selImg && (
+          <button type="button" className={`bk-pin ${selImg.pin ? "on" : ""}`} title={selImg.pin ? "Unpin: the image goes back on the board and moves with it" : "Pin: keep this image fixed on screen while you move around the board"} aria-label={selImg.pin ? "Unpin image" : "Pin image"} aria-pressed={!!selImg.pin} onClick={() => act({ k: "pin" })}>📌{big ? "" : <span> {selImg.pin ? "Unpin" : "Pin"}</span>}</button>
+        )}
         {board.selected && <button type="button" title="Delete selected image" aria-label="Delete selected image" onClick={() => act({ k: "delimg" })}>❌</button>}
         <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => void onFiles(e.target.files)} />
         <input ref={cam} type="file" accept="image/*" capture="environment" hidden onChange={(e) => void onFiles(e.target.files)} />
@@ -467,7 +533,14 @@ const surfaceCss = `
 .bk-surface{position:relative;width:100%;border-radius:12px;overflow:hidden;background:#fff;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overscroll-behavior:contain}
 .bk-surface.drag{outline:3px dashed #22d3ee;outline-offset:-3px}
 .bk-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
-.bk-sel{position:absolute;border:2px solid #22d3ee;box-shadow:0 0 0 1px rgba(4,34,42,.5);pointer-events:none;box-sizing:border-box}
+.bk-surface.fill{width:100%;height:100%;border-radius:0}
+.bk-guide{position:absolute;pointer-events:none;box-sizing:border-box;z-index:1}
+.bk-guide.circle{border-radius:50%;border:2px dashed rgba(242,196,109,.9);background:rgba(242,196,109,.08)}
+.bk-guide.rect{border:2px dashed rgba(34,211,238,.75)}
+.bk-guide span{position:absolute;left:6px;top:4px;font:600 11px system-ui,sans-serif;color:#0e7490;background:rgba(255,255,255,.85);padding:1px 6px;border-radius:6px;white-space:nowrap}
+.bk-guide.circle span{left:50%;top:50%;transform:translate(-50%,-50%);color:#92400e}
+.bk-sel.pinned{border-color:#f59e0b;border-style:dashed}
+.bk-sel{position:absolute;z-index:2;border:2px solid #22d3ee;box-shadow:0 0 0 1px rgba(4,34,42,.5);pointer-events:none;box-sizing:border-box}
 .bk-h{position:absolute;right:-9px;bottom:-9px;width:16px;height:16px;border-radius:4px;background:#22d3ee;border:2px solid #04222a;cursor:nwse-resize}
 .bk-x{position:absolute;right:-14px;top:-14px;width:28px;height:28px;border-radius:50%;border:2px solid #fff;background:#ef4444;color:#fff;font-size:13px;line-height:1;cursor:pointer;pointer-events:auto;display:grid;place-items:center;padding:0}
 .bk-drop{position:absolute;inset:0;display:grid;place-items:center;background:rgba(34,211,238,.12);color:#04222a;font-weight:600;pointer-events:none}
@@ -485,6 +558,7 @@ const barCss = `
 .bk-dot{display:block;border-radius:50%;background:#e8f1f5}
 .bk-pg{font-size:13px;min-width:38px;text-align:center;color:rgba(232,241,245,.8)}
 .bk-bar .bk-zoom{font-size:12px;min-width:48px}
+.bk-bar .bk-pin.on{background:rgba(245,158,11,.2);border-color:rgba(245,158,11,.7)}
 .bk-bar .bk-bg{min-width:28px;width:28px;height:28px;padding:0;border-radius:7px;border:2px solid rgba(255,255,255,.25)}
 .bk-bg.white{background:#fff}.bk-bg.black{background:#0b0f14}
 .bk-bg.grid{background-color:#fff;background-image:linear-gradient(rgba(37,99,235,.45) 1px,transparent 1px),linear-gradient(90deg,rgba(37,99,235,.45) 1px,transparent 1px);background-size:7px 7px}
