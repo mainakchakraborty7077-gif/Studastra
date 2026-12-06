@@ -51,13 +51,14 @@ export default function About() {
         </section>
 
         <section className="ab-team">
-          {FOUNDERS.map((f) => (
-            <div key={f.name} className="ab-card" style={{ ["--c" as string]: f.color }}>
-              <div className="ab-ph">{f.photo ? <img src={f.photo} alt={f.name} /> : <span>{f.initials}</span>}</div>
-              <h3>{f.name}</h3>
-              <p>{f.role}</p>
-            </div>
-          ))}
+          <div className="ab-names">
+            {FOUNDERS.map((f) => (
+              <div key={f.name} className="ab-card" style={{ ["--c" as string]: f.color }}>
+                <h3>{f.name}</h3>
+                <p>{f.role}</p>
+              </div>
+            ))}
+          </div>
         </section>
 
         <section className="ab-dream">
@@ -99,8 +100,12 @@ const css = `
 .ab-story p{color:rgba(255,255,255,.85);line-height:1.85;font-size:16.5px;margin:0 0 16px}
 .ab-story b{color:#f2c46d}
 .ab-sign{text-align:right;font-style:italic;color:#f2c46d !important;margin:0 !important}
-.ab-team{display:grid;grid-template-columns:repeat(2,minmax(0,280px));justify-content:center;gap:24px;margin-bottom:52px}
-.ab-card{text-align:center;padding:24px 18px;border-radius:24px;background:rgba(255,255,255,.05);border:1px solid color-mix(in srgb,var(--c) 40%,transparent);box-shadow:0 20px 50px -30px var(--c)}
+.ab-team{max-width:640px;margin:0 auto 52px}
+.ab-photo{position:relative;border-radius:28px;overflow:hidden;border:2px solid rgba(242,196,109,.45);box-shadow:0 30px 80px -30px rgba(124,92,255,.8);user-select:none;-webkit-user-select:none}
+.ab-photo img{display:block;width:100%;height:auto;pointer-events:none;-webkit-user-drag:none;-webkit-touch-callout:none}
+.ab-shield{position:absolute;inset:0}
+.ab-names{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.ab-card{text-align:center;padding:16px 12px;border-radius:24px;background:rgba(255,255,255,.05);border:1px solid color-mix(in srgb,var(--c) 40%,transparent);box-shadow:0 20px 50px -30px var(--c)}
 .ab-ph{width:150px;height:150px;margin:0 auto 14px;border-radius:50%;overflow:hidden;display:grid;place-items:center;border:3px solid var(--c);box-shadow:0 0 30px -6px var(--c);background:linear-gradient(135deg,#2a1f6b,#120c33)}
 .ab-ph img{width:100%;height:100%;object-fit:cover}
 .ab-ph span{font-size:46px;font-weight:800;color:var(--c)}
