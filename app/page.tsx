@@ -27,7 +27,8 @@ export default function Home() {
       <div className="bx-in">
         <div className="bx-top">
           <Link href="/" className="bx-logo"><img src="/logo.png" alt="" />StudAstra</Link>
-          <Link href={signedIn ? "/dashboard" : "/auth"} className="bx-pill">{signedIn ? "My dashboard" : "Sign in"}</Link>
+          <span style={{ display: "flex", gap: 10, alignItems: "center" }}><Link href="/about" className="bx-pill">About us</Link>
+          <Link href={signedIn ? "/dashboard" : "/auth"} className="bx-pill">{signedIn ? "My dashboard" : "Sign in"}</Link></span>
         </div>
 
         <div className="bx-hero">
@@ -75,7 +76,7 @@ export default function Home() {
               <a key={s.name} href={s.href} target={s.href.startsWith("mailto:") ? undefined : "_blank"} rel="noopener noreferrer" aria-label={s.name} title={s.name} style={{ ["--c" as string]: s.color }}>{s.icon}</a>
             ))}
           </div>
-          <p>Contact us: <a href="mailto:studastra00@gmail.com">studastra00@gmail.com</a></p>
+          <p><Link href="/about">About us</Link> · Contact us: <a href="mailto:studastra00@gmail.com">studastra00@gmail.com</a></p>
           <p className="lp-copy">© {new Date().getFullYear()} StudAstra · Your cosmic study companion</p>
         </footer>
       </div>
