@@ -10,7 +10,7 @@ const FOUNDERS = [
 
 const DREAM = [
   { icon: "🧭", title: "Guide every student", text: "Show students the right path with free tests, lessons and an AI tutor that explains every doubt." },
-  { icon: "🎓", title: "Free education for all", text: "As StudAstra grows, no child should ever stop studying because of money. Students from poor families will learn here completely free." },
+  { icon: "🎓", title: "Free education for students in need", text: "As StudAstra grows, no child should ever stop studying because of money. Students from poor families will learn here completely free." },
   { icon: "💻", title: "Build software", text: "Create our own learning software and tools made for Indian students." },
   { icon: "🔬", title: "A research center", text: "Open a research center where young minds can explore science for real." },
   { icon: "🏫", title: "School and university", text: "One day, build our own school and university." },
