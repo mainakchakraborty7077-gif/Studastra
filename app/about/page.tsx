@@ -10,7 +10,7 @@ const FOUNDERS = [
 
 const DREAM = [
   { icon: "🧭", title: "Guide every student", text: "Show students the right path with free tests, lessons and an AI tutor that explains every doubt." },
-  { icon: "🎓", title: "Free education for all", text: "As StudAstra grows, give completely free education to students from poor families." },
+  { icon: "🎓", title: "Free education for all", text: "As StudAstra grows, no child should ever stop studying because of money. Students from poor families will learn here completely free." },
   { icon: "💻", title: "Build software", text: "Create our own learning software and tools made for Indian students." },
   { icon: "🔬", title: "A research center", text: "Open a research center where young minds can explore science for real." },
   { icon: "🏫", title: "School and university", text: "One day, build our own school and university." },
@@ -29,11 +29,26 @@ export default function About() {
         <header className="ab-hero">
           <p className="ab-eye">About us</p>
           <h1>Two students with one dream</h1>
-          <p className="ab-lead">
-            StudAstra was started in 2026 by two students, Rupam and Mainak. We know how hard it is to study for big exams without the right guidance,
-            so we built the place we wished we had: free tests, PYQs, live classes and Cosmo, an AI tutor that never gets tired of your doubts.
-          </p>
+          <p className="ab-lead">We are not a big company. We are two students, just like you.</p>
         </header>
+
+        <section className="ab-story">
+          <p>
+            We know the feeling of sitting with a book late at night, stuck on one question, with no one to ask.
+            We know how it feels when a good coaching class costs more than a family can give, and a bright student
+            quietly decides that big dreams are not for them.
+          </p>
+          <p>
+            That should never be the reason a dream dies. So in 2026, with nothing but a laptop, late nights and a lot of hope,
+            we started building StudAstra. Free tests. Real PYQs. Live classes. And Cosmo, a tutor who never gets tired of your doubts,
+            never laughs at your question, and is there for you at 2 AM when the whole world is asleep.
+          </p>
+          <p>
+            Every line of StudAstra is written for that one student in a small town who believes in themselves a little less than they should.
+            If that is you, we want you to know: <b>you are not alone. We are walking this road with you.</b>
+          </p>
+          <p className="ab-sign">With love, Rupam and Mainak</p>
+        </section>
 
         <section className="ab-team">
           {FOUNDERS.map((f) => (
@@ -47,6 +62,7 @@ export default function About() {
 
         <section className="ab-dream">
           <h2>Our dream</h2>
+          <p className="ab-dsub">One step at a time, for as long as it takes.</p>
           <div className="ab-steps">
             {DREAM.map((d, i) => (
               <div key={d.title} className="ab-step">
@@ -79,6 +95,10 @@ const css = `
 .ab-eye{color:#f2c46d;letter-spacing:.2em;text-transform:uppercase;font-size:12px;margin:0 0 8px}
 .ab-hero h1{font-size:40px;margin:0 0 14px;background:linear-gradient(90deg,#f2c46d,#fff,#b9a6ff);-webkit-background-clip:text;background-clip:text;color:transparent}
 .ab-lead{color:rgba(255,255,255,.8);line-height:1.7;font-size:16px;margin:0}
+.ab-story{max-width:720px;margin:0 auto 44px;padding:26px 28px;border-radius:24px;background:rgba(255,255,255,.04);border:1px solid rgba(242,196,109,.25)}
+.ab-story p{color:rgba(255,255,255,.85);line-height:1.85;font-size:16.5px;margin:0 0 16px}
+.ab-story b{color:#f2c46d}
+.ab-sign{text-align:right;font-style:italic;color:#f2c46d !important;margin:0 !important}
 .ab-team{display:grid;grid-template-columns:repeat(2,minmax(0,280px));justify-content:center;gap:24px;margin-bottom:52px}
 .ab-card{text-align:center;padding:24px 18px;border-radius:24px;background:rgba(255,255,255,.05);border:1px solid color-mix(in srgb,var(--c) 40%,transparent);box-shadow:0 20px 50px -30px var(--c)}
 .ab-ph{width:150px;height:150px;margin:0 auto 14px;border-radius:50%;overflow:hidden;display:grid;place-items:center;border:3px solid var(--c);box-shadow:0 0 30px -6px var(--c);background:linear-gradient(135deg,#2a1f6b,#120c33)}
@@ -87,6 +107,7 @@ const css = `
 .ab-card h3{margin:0 0 4px;font-size:20px}
 .ab-card p{margin:0;color:var(--c);font-weight:600}
 .ab-dream h2{text-align:center;font-size:28px;margin:0 0 20px}
+.ab-dsub{text-align:center;color:rgba(255,255,255,.65);margin:-12px 0 20px}
 .ab-steps{display:grid;gap:12px}
 .ab-step{display:flex;align-items:center;gap:14px;padding:14px 18px;border-radius:18px;background:rgba(255,255,255,.04);border:1px solid rgba(164,139,255,.25)}
 .ab-num{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:50%;background:#f2c46d;color:#2a1d03;font-weight:800;font-size:14px}
@@ -95,5 +116,9 @@ const css = `
 .ab-step p{margin:3px 0 0;color:rgba(255,255,255,.72);font-size:14px;line-height:1.5}
 .ab-foot{margin-top:44px;text-align:center;color:rgba(255,255,255,.6);font-size:14px}
 .ab-foot a{color:#f2c46d;text-decoration:none}
-@media(max-width:600px){.ab-hero h1{font-size:30px}.ab-team{grid-template-columns:1fr}}
+@media(max-width:600px){.ab-hero h1{font-size:30px}.ab-story{max-width:720px;margin:0 auto 44px;padding:26px 28px;border-radius:24px;background:rgba(255,255,255,.04);border:1px solid rgba(242,196,109,.25)}
+.ab-story p{color:rgba(255,255,255,.85);line-height:1.85;font-size:16.5px;margin:0 0 16px}
+.ab-story b{color:#f2c46d}
+.ab-sign{text-align:right;font-style:italic;color:#f2c46d !important;margin:0 !important}
+.ab-team{grid-template-columns:1fr}}
 `;
